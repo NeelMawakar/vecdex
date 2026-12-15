@@ -1,5 +1,7 @@
 #include "vecdex/flat_index.hpp"
 
+#include "vecdex/kernels.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <queue>
@@ -41,10 +43,11 @@ std::vector<Neighbor> FlatIndex::search(std::span<const float> query, std::size_
   check_finite(query, "query");
   if (k == 0 || ids_.empty()) return {};
 
+  const Kernels& kernels = best_kernels();
   // Max-heap of the k best so far: the top is the worst of them.
   std::priority_queue<Neighbor, std::vector<Neighbor>, decltype(&closer)> heap(&closer);
   for (std::size_t i = 0; i < ids_.size(); ++i) {
-    Neighbor n{ids_[i], distance(metric_, query.data(), &data_[i * dim_], dim_)};
+    Neighbor n{ids_[i], distance(kernels, metric_, query.data(), &data_[i * dim_], dim_)};
     if (heap.size() < k) {
       heap.push(n);
     } else if (closer(n, heap.top())) {

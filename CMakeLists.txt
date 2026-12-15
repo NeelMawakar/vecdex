@@ -25,8 +25,18 @@ elseif(NOT VECDEX_SANITIZE STREQUAL "")
   message(FATAL_ERROR "VECDEX_SANITIZE must be empty, address or thread")
 endif()
 
-add_library(vecdex src/version.cpp src/metric.cpp src/flat_index.cpp)
+add_library(vecdex src/version.cpp src/metric.cpp src/flat_index.cpp
+  src/kernels.cpp src/kernels_scalar.cpp)
 target_include_directories(vecdex PUBLIC include)
+target_include_directories(vecdex PRIVATE src)
+
+# The AVX2 file alone gets -mavx2 -mfma; the rest of the library runs on any x86-64.
+# Whether the CPU can run it is decided at runtime in kernels.cpp.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  target_sources(vecdex PRIVATE src/kernels_avx2.cpp)
+  set_source_files_properties(src/kernels_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+  target_compile_definitions(vecdex PRIVATE VECDEX_HAVE_AVX2)
+endif()
 target_compile_definitions(vecdex PRIVATE VECDEX_VERSION="${PROJECT_VERSION}")
 target_link_libraries(vecdex PRIVATE vecdex_warnings)
 if(_san)
@@ -41,7 +51,7 @@ if(VECDEX_BUILD_TESTS)
     GIT_TAG v3.5.2)
   FetchContent_MakeAvailable(Catch2)
   enable_testing()
-  add_executable(vecdex_tests tests/test_version.cpp tests/test_flat_index.cpp)
+  add_executable(vecdex_tests tests/test_version.cpp tests/test_flat_index.cpp tests/test_kernels.cpp)
   target_link_libraries(vecdex_tests PRIVATE vecdex vecdex_warnings Catch2::Catch2WithMain)
   add_test(NAME vecdex_tests COMMAND vecdex_tests)
 endif()

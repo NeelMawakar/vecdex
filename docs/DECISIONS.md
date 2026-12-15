@@ -14,3 +14,12 @@ Inner product is returned as `1 - dot` so that one ordering, one heap and one re
 
 ## Flat search uses a bounded heap, with deterministic ties
 Top-k via a size-k heap is O(n log k) instead of sorting all n. Ties go to the smaller id, so the flat index can serve as an exact oracle: HNSW recall tests compare against a unique answer. Cosine of a zero vector is defined as distance 1 (unrelated) rather than NaN, which would poison comparisons. NaN and infinity are rejected at insert and query, for the same reason.
+
+## Runtime dispatch, with one file compiled for AVX2
+Compiling the whole library with `-mavx2` would crash on older CPUs, and `-march=native` would make binaries non-portable. Instead only `kernels_avx2.cpp` gets `-mavx2 -mfma`, and a function table is chosen once via `__builtin_cpu_supports`. Cost: one indirect call per distance, which is small next to a 128+ dimension loop but is not free for tiny vectors.
+
+## Kernels are tested against double precision, not bit-equality with scalar
+FMA and a different summation order change rounding, so AVX2 and scalar results differ in the last bits. Tests compare to a double-precision reference with a tolerance proportional to the sum of absolute terms (which bounds float rounding error), for every length 0..70 and several larger ones, at misaligned offsets. The plain-loop `vecdex::distance` in `metric.cpp` stays as an independent reference.
+
+## Four accumulators in the unrolled loops
+FMA has multi-cycle latency; one accumulator would serialise the loop. Four independent ones keep the pipeline full. `dot_norms` uses one accumulator per quantity (three) since it already has independent chains.

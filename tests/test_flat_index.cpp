@@ -120,7 +120,7 @@ TEST_CASE("matches a full sort on random data, for every metric") {
     REQUIRE(r.size() == k);
     for (std::size_t i = 0; i < k; ++i) {
       REQUIRE(r[i].id == all[i].id);
-      REQUIRE(r[i].distance == all[i].distance);
+      REQUIRE(r[i].distance == Approx(all[i].distance).margin(1e-4));
     }
   }
 }
