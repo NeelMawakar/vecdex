@@ -37,7 +37,7 @@ struct FartherFirst {  // max-heap: top is the worst
 HnswIndex::HnswIndex(std::size_t dim, Metric metric, HnswParams params)
     : dim_(dim), metric_(metric), params_(params), rng_(params.seed) {
   if (dim == 0) throw std::invalid_argument("dim must be positive");
-  if (params.m < 2) throw std::invalid_argument("m must be at least 2");
+  if (params.m < 2 || params.m > 1024) throw std::invalid_argument("m must be in [2, 1024]");
   if (params.ef_construction < params.m)
     throw std::invalid_argument("ef_construction must be at least m");
   level_mult_ = 1.0 / std::log(static_cast<double>(params.m));
@@ -65,12 +65,15 @@ HnswIndex::Node HnswIndex::greedy(const float* q, Node entry, int level) const {
 }
 
 std::vector<HnswIndex::Cand> HnswIndex::search_layer(const float* q, Node entry, std::size_t ef,
-                                                     int level) const {
-  std::vector<char> seen(ids_.size(), 0);
+                                                     int level, std::vector<std::uint32_t>& seen,
+                                                     std::uint32_t& epoch) const {
+  // seen[x] == epoch means visited in this call; bumping epoch clears all in O(1).
+  if (seen.size() < ids_.size()) seen.resize(ids_.size(), 0);
+  if (++epoch == 0) { std::fill(seen.begin(), seen.end(), 0); epoch = 1; }
   std::priority_queue<Cand, std::vector<Cand>, NearerFirst> candidates;  // nearest on top
   std::priority_queue<Cand, std::vector<Cand>, FartherFirst> found;      // farthest on top
   Cand e{dist(q, entry), entry};
-  seen[entry] = 1;
+  seen[entry] = epoch;
   candidates.push(e);
   found.push(e);
   while (!candidates.empty()) {
@@ -78,8 +81,8 @@ std::vector<HnswIndex::Cand> HnswIndex::search_layer(const float* q, Node entry,
     if (found.size() >= ef && c.dist > found.top().dist) break;  // nothing closer can follow
     candidates.pop();
     for (Node nb : links_[c.node][static_cast<std::size_t>(level)]) {
-      if (seen[nb]) continue;
-      seen[nb] = 1;
+      if (seen[nb] == epoch) continue;
+      seen[nb] = epoch;
       float d = dist(q, nb);
       if (found.size() < ef || d < found.top().dist) {
         candidates.push({d, nb});
@@ -96,8 +99,14 @@ std::vector<HnswIndex::Cand> HnswIndex::search_layer(const float* q, Node entry,
   return out;
 }
 
+float HnswIndex::dist_nodes(Node a, Node b, Node pending, const float* pv) const noexcept {
+  // `pending` is a node being inserted whose vector is not stored yet.
+  return distance(best_kernels(), metric_, a == pending ? pv : vec(a), b == pending ? pv : vec(b), dim_);
+}
+
 std::vector<HnswIndex::Node> HnswIndex::select_neighbors(const std::vector<Cand>& sorted,
-                                                         std::size_t m) const {
+                                                         std::size_t m, Node pending,
+                                                         const float* pending_vec) const {
   // Keep a candidate only if it is nearer to the base point than to every neighbour
   // already kept. This spreads links over directions instead of clustering them.
   std::vector<Node> kept, pruned;
@@ -105,7 +114,7 @@ std::vector<HnswIndex::Node> HnswIndex::select_neighbors(const std::vector<Cand>
     if (kept.size() >= m) break;
     bool good = true;
     for (Node k : kept)
-      if (dist(vec(c.node), k) < c.dist) {
+      if (dist_nodes(c.node, k, pending, pending_vec) < c.dist) {
         good = false;
         break;
       }
@@ -124,47 +133,69 @@ void HnswIndex::add(std::uint64_t id, std::span<const float> v) {
   if (ids_.size() >= std::numeric_limits<Node>::max())
     throw std::length_error("too many vectors");
 
-  // Level ~ floor(-ln(U) * mL), U in (0,1]. Drawn before any state changes except rng_.
-  std::uniform_real_distribution<double> uni(0.0, 1.0);
-  const int level = static_cast<int>(std::floor(-std::log(1.0 - uni(rng_)) * level_mult_));
+  // Strong exception guarantee: phases 1 and 2 only read the index and build the new links
+  // in local variables; phase 3 commits. If anything throws before the commit, the index
+  // (and the random sequence) is unchanged.
+  const auto rng_before = rng_;
+  try {
+    // Level ~ floor(-ln(U) * mL), U in (0,1].
+    std::uniform_real_distribution<double> uni(0.0, 1.0);
+    const int level = static_cast<int>(std::floor(-std::log(1.0 - uni(rng_)) * level_mult_));
+    const Node n = static_cast<Node>(ids_.size());
+    const float* q = v.data();
 
-  const Node n = static_cast<Node>(ids_.size());
-  data_.insert(data_.end(), v.begin(), v.end());
-  ids_.push_back(id);
-  links_.emplace_back(static_cast<std::size_t>(level) + 1);
-  id_to_node_.emplace(id, n);
-  if (max_level_ < 0) {
-    entry_ = n;
-    max_level_ = level;
-    return;
-  }
+    struct Update { Node node; int level; std::vector<Node> links; };
+    std::vector<std::vector<Node>> new_links(static_cast<std::size_t>(level) + 1);
+    std::vector<Update> updates;
 
-  const float* q = vec(n);
-  Node ep = entry_;
-  for (int l = max_level_; l > level; --l) ep = greedy(q, ep, l);
-  for (int l = std::min(level, max_level_); l >= 0; --l) {
-    auto cands = search_layer(q, ep, params_.ef_construction, l);
-    ep = cands.front().node;
-    auto chosen = select_neighbors(cands, params_.m);
-    links_[n][static_cast<std::size_t>(l)] = chosen;
-    for (Node nb : chosen) {
-      auto& list = links_[nb][static_cast<std::size_t>(l)];
-      list.push_back(n);
-      if (list.size() > max_links(l)) {
-        // Re-select this neighbour's links with the same heuristic.
-        std::vector<Cand> cs;
-        cs.reserve(list.size());
-        for (Node x : list) cs.push_back({dist(vec(nb), x), x});
-        std::sort(cs.begin(), cs.end(), [](const Cand& a, const Cand& b) {
-          return a.dist != b.dist ? a.dist < b.dist : a.node < b.node;
-        });
-        list = select_neighbors(cs, max_links(l));
+    if (max_level_ >= 0) {
+      Node ep = entry_;
+      for (int l = max_level_; l > level; --l) ep = greedy(q, ep, l);
+      for (int l = std::min(level, max_level_); l >= 0; --l) {
+        auto cands = search_layer(q, ep, params_.ef_construction, l, visited_, epoch_);
+        ep = cands.front().node;
+        auto chosen = select_neighbors(cands, params_.m);
+        for (Node nb : chosen) {
+          std::vector<Node> list = links_[nb][static_cast<std::size_t>(l)];
+          list.push_back(n);
+          if (list.size() > max_links(l)) {
+            // Re-select this neighbour's links with the same heuristic (the new node is
+            // not stored yet, so its vector comes from the argument).
+            std::vector<Cand> cs;
+            cs.reserve(list.size());
+            for (Node x : list) cs.push_back({dist_nodes(nb, x, n, q), x});
+            std::sort(cs.begin(), cs.end(), [](const Cand& a, const Cand& b) {
+              return a.dist != b.dist ? a.dist < b.dist : a.node < b.node;
+            });
+            list = select_neighbors(cs, max_links(l), n, q);
+          }
+          updates.push_back({nb, l, std::move(list)});
+        }
+        new_links[static_cast<std::size_t>(l)] = std::move(chosen);
       }
     }
-  }
-  if (level > max_level_) {
-    max_level_ = level;
-    entry_ = n;
+
+    // Phase 3: the only steps that can still throw are these appends, undone on failure.
+    const std::size_t old_data = data_.size();
+    data_.insert(data_.end(), v.begin(), v.end());
+    try {
+      ids_.push_back(id);
+      try {
+        links_.push_back(std::move(new_links));
+        try {
+          id_to_node_.emplace(id, n);
+        } catch (...) { links_.pop_back(); throw; }
+      } catch (...) { ids_.pop_back(); throw; }
+    } catch (...) { data_.resize(old_data); throw; }
+
+    for (auto& u : updates) links_[u.node][static_cast<std::size_t>(u.level)] = std::move(u.links);
+    if (max_level_ < 0 || level > max_level_) {
+      max_level_ = level;
+      entry_ = n;
+    }
+  } catch (...) {
+    rng_ = rng_before;
+    throw;
   }
 }
 
@@ -175,7 +206,9 @@ std::vector<Neighbor> HnswIndex::search(std::span<const float> query, std::size_
   if (k == 0 || ids_.empty()) return {};
   Node ep = entry_;
   for (int l = max_level_; l > 0; --l) ep = greedy(query.data(), ep, l);
-  auto found = search_layer(query.data(), ep, std::max(ef, k), 0);
+  std::vector<std::uint32_t> seen;
+  std::uint32_t epoch = 0;
+  auto found = search_layer(query.data(), ep, std::max(ef, k), 0, seen, epoch);
   std::vector<Neighbor> out;
   for (const Cand& c : found) out.push_back({ids_[c.node], c.dist});
   std::sort(out.begin(), out.end(), [](const Neighbor& a, const Neighbor& b) {
@@ -195,6 +228,13 @@ double HnswIndex::mean_degree0() const {
 std::size_t HnswIndex::max_degree0() const {
   std::size_t m = 0;
   for (const auto& l : links_) m = std::max(m, l[0].size());
+  return m;
+}
+
+std::size_t HnswIndex::max_degree(int level) const {
+  std::size_t m = 0;
+  for (const auto& l : links_)
+    if (static_cast<std::size_t>(level) < l.size()) m = std::max(m, l[static_cast<std::size_t>(level)].size());
   return m;
 }
 

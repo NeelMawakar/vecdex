@@ -91,7 +91,8 @@ TEST_CASE("degree bounds hold: layer 0 at most 2m") {
   HnswIndex idx(12, Metric::L2, p);
   for (std::size_t i = 0; i < data.size(); ++i) idx.add(i, data[i]);
   REQUIRE(idx.max_degree0() <= 16);
-  REQUIRE(idx.mean_degree0() > 2.0);  // graph is actually connected, not empty
+  for (int l = 1; l <= idx.max_level(); ++l) REQUIRE(idx.max_degree(l) <= 8);  // upper layers: m
+  REQUIRE(idx.mean_degree0() > 6.0);  // well connected: most nodes keep several links
   REQUIRE(idx.max_level() >= 1);      // 1500 points at m=8 virtually always give an upper layer
 }
 
@@ -105,6 +106,14 @@ TEST_CASE("same seed and insertion order give identical results; seeds differ in
   REQUIRE(ra.size() == rb.size());
   for (std::size_t i = 0; i < ra.size(); ++i) REQUIRE(ra[i].id == rb[i].id);
   REQUIRE(a.mean_degree0() == b.mean_degree0());
+  REQUIRE(a.max_level() == b.max_level());
+  // Another seed builds another graph: a shallow search (ef = k = 3) answers differently somewhere.
+  std::size_t differing = 0;
+  for (auto& qq : make_data(100, 8, 11)) {
+    auto x = a.search(qq, 3, 3), y = c.search(qq, 3, 3);
+    for (std::size_t i = 0; i < x.size(); ++i) differing += x[i].id != y[i].id;
+  }
+  REQUIRE(differing > 0);
 }
 
 TEST_CASE("small and degenerate cases") {
@@ -140,6 +149,8 @@ TEST_CASE("input validation matches the flat index") {
   HnswIndex idx(3, Metric::L2);
   REQUIRE_THROWS_AS(HnswIndex(0, Metric::L2), std::invalid_argument);
   HnswParams bad; bad.m = 1;
+  REQUIRE_THROWS_AS(HnswIndex(3, Metric::L2, bad), std::invalid_argument);
+  bad = {}; bad.m = 5000;
   REQUIRE_THROWS_AS(HnswIndex(3, Metric::L2, bad), std::invalid_argument);
   bad = {}; bad.ef_construction = 4;
   REQUIRE_THROWS_AS(HnswIndex(3, Metric::L2, bad), std::invalid_argument);
