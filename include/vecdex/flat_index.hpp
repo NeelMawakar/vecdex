@@ -1,0 +1,45 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <unordered_set>
+#include <vector>
+
+#include "vecdex/metric.hpp"
+
+namespace vecdex {
+
+struct Neighbor {
+  std::uint64_t id;
+  float distance;
+};
+
+// Exact nearest-neighbour search by scanning every vector. It is the ground
+// truth for measuring the recall of approximate indexes.
+class FlatIndex {
+ public:
+  // Throws std::invalid_argument if dim == 0.
+  FlatIndex(std::size_t dim, Metric metric);
+
+  std::size_t dim() const noexcept { return dim_; }
+  std::size_t size() const noexcept { return ids_.size(); }
+  Metric metric() const noexcept { return metric_; }
+
+  // Adds a vector under `id`. Throws std::invalid_argument on a wrong length,
+  // a non-finite value, or a duplicate id.
+  void add(std::uint64_t id, std::span<const float> vec);
+
+  // The k nearest vectors, nearest first. Ties on distance are broken by the
+  // smaller id so results are deterministic. Returns min(k, size()) results.
+  // Throws std::invalid_argument on a wrong length or non-finite query.
+  std::vector<Neighbor> search(std::span<const float> query, std::size_t k) const;
+
+ private:
+  std::size_t dim_;
+  Metric metric_;
+  std::vector<std::uint64_t> ids_;
+  std::unordered_set<std::uint64_t> id_set_;
+  std::vector<float> data_;  // row-major, size() * dim_
+};
+
+}  // namespace vecdex

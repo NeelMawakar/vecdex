@@ -2,7 +2,7 @@
 
 A vector search engine written from scratch in C++20, with Python bindings and reproducible benchmarks.
 
-**Status:** foundation built (CMake, Catch2, sanitizer CI); no index yet. [ROADMAP.md](ROADMAP.md) tracks progress.
+**Status:** foundation and exact flat index built; HNSW not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
 
 ## The problem
 
@@ -21,6 +21,17 @@ Python (NumPy) -> bindings -> index (flat or HNSW) -> distance kernels (scalar, 
 - **Benchmarks:** recall against queries per second, beside hnswlib on the same machine, including where hnswlib wins.
 
 Stack: C++20, CMake, Catch2, nanobind, Python. Tested with address, undefined-behavior and thread sanitizers.
+
+## Usage (C++)
+
+```cpp
+#include "vecdex/flat_index.hpp"
+vecdex::FlatIndex idx(128, vecdex::Metric::Cosine);
+idx.add(42, vec);                  // std::span<const float>, finite values only
+auto hits = idx.search(query, 10); // nearest first, ties broken by smaller id
+```
+
+Metrics are distances (smaller is nearer): `L2` is squared Euclidean, `InnerProduct` is `1 - dot`, `Cosine` is `1 - cos`.
 
 ## Build and test
 
