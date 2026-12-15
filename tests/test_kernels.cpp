@@ -56,11 +56,10 @@ TEST_CASE("every supported kernel matches a double-precision reference") {
     const Kernels& k = kernels_for(isa);
     for (std::size_t n : lens) {
       for (std::size_t off : {0u, 1u, 3u}) {  // misaligned starts
-        std::vector<float> a(n + 4), b(n + 4);
+        std::vector<float> a(off + n), b(off + n);  // exact size: ASan catches over-reads
         for (auto& x : a) x = g(rng);
         for (auto& x : b) x = g(rng);
         const float *pa = a.data() + off, *pb = b.data() + off;
-        if (off + n > a.size()) continue;
         Ref r = reference(pa, pb, n);
         INFO("isa=" << isa_name(isa) << " n=" << n << " off=" << off);
         REQUIRE(close(k.l2sq(pa, pb, n), r.l2, r.mag));

@@ -27,7 +27,7 @@ Stack: C++20, CMake, Catch2, nanobind, Python. Tested with address, undefined-be
 ```cpp
 #include "vecdex/flat_index.hpp"
 vecdex::FlatIndex idx(128, vecdex::Metric::Cosine);
-idx.add(42, vec);                  // std::span<const float>, finite values only
+idx.add(42, vec);                  // std::span<const float>, finite, |x| <= 1e15
 auto hits = idx.search(query, 10); // nearest first, ties broken by smaller id
 ```
 

@@ -124,3 +124,23 @@ TEST_CASE("matches a full sort on random data, for every metric") {
     }
   }
 }
+
+TEST_CASE("values that could overflow squared sums are rejected") {
+  FlatIndex idx(2, Metric::Cosine);
+  REQUIRE_THROWS_AS(idx.add(1, v({1e20f, 1e20f})), std::invalid_argument);
+  REQUIRE_THROWS_AS(idx.search(v({1e16f, 0}), 1), std::invalid_argument);
+  // The largest accepted magnitude still gives finite, correct cosine distances.
+  idx.add(1, v({1e15f, 1e15f}));
+  idx.add(2, v({1e15f, -1e15f}));
+  auto r = idx.search(v({1, 0.5f}), 2);
+  REQUIRE(r[0].id == 1);
+  REQUIRE(std::isfinite(r[0].distance));
+  REQUIRE(r[0].distance == Approx(1 - 1.5 / (std::sqrt(2.0) * std::sqrt(1.25))).margin(1e-4));
+}
+
+TEST_CASE("a rejected add leaves the id reusable") {
+  FlatIndex idx(2, Metric::L2);
+  REQUIRE_THROWS_AS(idx.add(9, v({1e20f, 0})), std::invalid_argument);
+  idx.add(9, v({1, 1}));
+  REQUIRE(idx.size() == 1);
+}

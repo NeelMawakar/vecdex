@@ -10,10 +10,12 @@ No vendored test framework and no package manager: one pinned tag (v3.5.2) is fe
 `-Wall -Wextra -Wpedantic -Wconversion -Werror` on our own targets only (not Catch2). `-Wconversion` catches silent int/float/size_t narrowing, which matters for index arithmetic.
 
 ## Every metric is a distance, smaller is nearer
+NaN, infinity and values above 1e15 in magnitude are rejected, so squared sums cannot overflow float (found by review: 1e20 components made cosine report distance 1). Tiny vectors whose squared norm underflows count as zero vectors for cosine.
+
 Inner product is returned as `1 - dot` so that one ordering, one heap and one recall check serve all three metrics. Trade-off: the reported value for inner product is not the raw dot product. L2 is squared, since the square root does not change order and costs time.
 
 ## Flat search uses a bounded heap, with deterministic ties
-Top-k via a size-k heap is O(n log k) instead of sorting all n. Ties go to the smaller id, so the flat index can serve as an exact oracle: HNSW recall tests compare against a unique answer. Cosine of a zero vector is defined as distance 1 (unrelated) rather than NaN, which would poison comparisons. NaN and infinity are rejected at insert and query, for the same reason.
+Top-k via a size-k heap is O(n log k) instead of sorting all n. Ties go to the smaller id, so the flat index can serve as an exact oracle: HNSW recall tests compare against a unique answer. Cosine of a zero vector is defined as distance 1 (unrelated) rather than NaN, which would poison comparisons. NaN, infinity and huge values are rejected at insert and query for the same reason (see below).
 
 ## Runtime dispatch, with one file compiled for AVX2
 Compiling the whole library with `-mavx2` would crash on older CPUs, and `-march=native` would make binaries non-portable. Instead only `kernels_avx2.cpp` gets `-mavx2 -mfma`, and a function table is chosen once via `__builtin_cpu_supports`. Cost: one indirect call per distance, which is small next to a 128+ dimension loop but is not free for tiny vectors.
