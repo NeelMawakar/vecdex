@@ -27,6 +27,7 @@ endif()
 
 add_library(vecdex src/version.cpp src/metric.cpp src/flat_index.cpp src/hnsw_index.cpp
   src/kernels.cpp src/kernels_scalar.cpp)
+set_target_properties(vecdex PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(vecdex PUBLIC include)
 target_include_directories(vecdex PRIVATE src)
 
@@ -54,4 +55,22 @@ if(VECDEX_BUILD_TESTS)
   add_executable(vecdex_tests tests/test_version.cpp tests/test_flat_index.cpp tests/test_hnsw_index.cpp tests/test_kernels.cpp)
   target_link_libraries(vecdex_tests PRIVATE vecdex vecdex_warnings Catch2::Catch2WithMain)
   add_test(NAME vecdex_tests COMMAND vecdex_tests)
+endif()
+
+# Python extension: cmake -DVECDEX_BUILD_PYTHON=ON (needs `pip install nanobind numpy`).
+option(VECDEX_BUILD_PYTHON "Build the Python module" OFF)
+if(VECDEX_BUILD_PYTHON)
+  find_package(Python 3.9 COMPONENTS Interpreter Development.Module REQUIRED)
+  execute_process(COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+    OUTPUT_VARIABLE nanobind_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  find_package(nanobind CONFIG REQUIRED)
+  nanobind_add_module(vecdex_py python/bindings.cpp)
+  set_target_properties(vecdex_py PROPERTIES OUTPUT_NAME vecdex
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python")
+  target_link_libraries(vecdex_py PRIVATE vecdex)
+  if(VECDEX_BUILD_TESTS)
+    add_test(NAME python_tests
+      COMMAND "${Python_EXECUTABLE}" -m pytest -q "${CMAKE_SOURCE_DIR}/tests/python")
+    set_tests_properties(python_tests PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/python")
+  endif()
 endif()
