@@ -2,7 +2,7 @@
 
 A vector search engine written from scratch in C++20, with Python bindings and reproducible benchmarks.
 
-**Status:** foundation and exact flat index and AVX2 kernels built; HNSW not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
+**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; bindings, persistence and the rest not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
 
 ## The problem
 
@@ -30,6 +30,17 @@ vecdex::FlatIndex idx(128, vecdex::Metric::Cosine);
 idx.add(42, vec);                  // std::span<const float>, finite, |x| <= 1e15
 auto hits = idx.search(query, 10); // nearest first, ties broken by smaller id
 ```
+
+## Usage: HNSW (C++)
+
+```cpp
+#include "vecdex/hnsw_index.hpp"
+vecdex::HnswIndex idx(128, vecdex::Metric::L2, {.m = 16, .ef_construction = 200, .seed = 42});
+idx.add(42, vec);
+auto hits = idx.search(query, 10, /*ef=*/100);  // larger ef: better recall, slower
+```
+
+Same validation and result ordering as `FlatIndex`. Not thread-safe yet. Recall is tested against `FlatIndex` on clustered synthetic data (2000 points, 24 dims, k=10, ef=100): at least 0.95 for L2 and cosine, 0.85 for inner product (the test bars, not measured results; speed and recall curves come with the benchmark item). Known weakness: hundreds of exact duplicate vectors fragment the graph; deduplicate before indexing. See [docs/DECISIONS.md](docs/DECISIONS.md).
 
 Metrics are distances (smaller is nearer): `L2` is squared Euclidean, `InnerProduct` is `1 - dot`, `Cosine` is `1 - cos`.
 
