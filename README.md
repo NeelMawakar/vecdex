@@ -2,7 +2,7 @@
 
 A vector search engine written from scratch in C++20, with Python bindings and reproducible benchmarks.
 
-**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; bindings, persistence and the rest not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
+**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; Python bindings done; persistence and the rest not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
 
 ## The problem
 
@@ -47,6 +47,23 @@ Metrics are distances (smaller is nearer): `L2` is squared Euclidean, `InnerProd
 ## Distance kernels
 
 `vecdex/kernels.hpp` exposes scalar and AVX2+FMA versions of three primitives (squared L2, dot, and dot with both norms). `best_kernels()` picks AVX2 at runtime with `__builtin_cpu_supports`, so one binary runs on any x86-64 CPU; only `src/kernels_avx2.cpp` is compiled with `-mavx2 -mfma`. Non-x86 builds fall back to scalar. `FlatIndex` uses the best kernels. No speed figures yet: those come with the benchmark item.
+
+## Usage (Python)
+
+```
+pip install nanobind numpy pytest
+cmake -S . -B build -DVECDEX_BUILD_PYTHON=ON && cmake --build build -j
+PYTHONPATH=build/python python3 -c "import vecdex; print(vecdex.simd())"
+```
+
+```python
+import numpy as np, vecdex
+idx = vecdex.HnswIndex(128, "cosine", m=16, ef_construction=200)   # metric: "l2", "ip", "cosine"
+idx.add(np.arange(len(x), dtype=np.uint64), x)                    # x: float32 (n, 128)
+ids, dist = idx.search(queries, k=10, ef=100)                     # both shape (n_queries, k)
+```
+
+`vecdex.FlatIndex` has the same interface and gives exact answers. Inputs that are C-contiguous float32 (ids: uint64) are read in place; other dtypes or layouts are converted by nanobind, which copies. The index always keeps its own copy of what it stores. If fewer than k results exist, ids are padded with `2**64-1` and distances with `inf`. `add` is not atomic across a batch: rows before a rejected row stay added. Errors are `ValueError`/`TypeError`. Saving to disk arrives with the persistence item. The Python tests run under ctest when `VECDEX_BUILD_PYTHON=ON`.
 
 ## Build and test
 

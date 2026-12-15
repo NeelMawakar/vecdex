@@ -23,3 +23,17 @@ jobs:
         run: cmake --build build -j 4
       - name: Test
         run: ctest --test-dir build --output-on-failure
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python packages
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install nanobind numpy pytest
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DVECDEX_BUILD_PYTHON=ON -DPython_EXECUTABLE=$PWD/.venv/bin/python
+          cmake --build build -j 4
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
