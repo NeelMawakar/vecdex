@@ -31,7 +31,9 @@ class FlatIndex {
 
   // The k nearest vectors, nearest first. Ties on distance are broken by the
   // smaller id so results are deterministic. Returns min(k, size()) results.
-  // Throws std::invalid_argument on a wrong length or non-finite query.
+  // Throws std::invalid_argument on a wrong length or a query with such values.
+  // Cosine treats a vector whose squared norm underflows to 0 (all |x| < ~1e-19)
+  // as a zero vector, at distance 1.
   std::vector<Neighbor> search(std::span<const float> query, std::size_t k) const;
 
  private:

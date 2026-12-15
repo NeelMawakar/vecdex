@@ -2,7 +2,7 @@
 
 A vector search engine written from scratch in C++20, with Python bindings and reproducible benchmarks.
 
-**Status:** foundation and exact flat index built; HNSW not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
+**Status:** foundation and exact flat index and AVX2 kernels built; HNSW not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
 
 ## The problem
 
@@ -27,11 +27,15 @@ Stack: C++20, CMake, Catch2, nanobind, Python. Tested with address, undefined-be
 ```cpp
 #include "vecdex/flat_index.hpp"
 vecdex::FlatIndex idx(128, vecdex::Metric::Cosine);
-idx.add(42, vec);                  // std::span<const float>, finite values only
+idx.add(42, vec);                  // std::span<const float>, finite, |x| <= 1e15
 auto hits = idx.search(query, 10); // nearest first, ties broken by smaller id
 ```
 
 Metrics are distances (smaller is nearer): `L2` is squared Euclidean, `InnerProduct` is `1 - dot`, `Cosine` is `1 - cos`.
+
+## Distance kernels
+
+`vecdex/kernels.hpp` exposes scalar and AVX2+FMA versions of three primitives (squared L2, dot, and dot with both norms). `best_kernels()` picks AVX2 at runtime with `__builtin_cpu_supports`, so one binary runs on any x86-64 CPU; only `src/kernels_avx2.cpp` is compiled with `-mavx2 -mfma`. Non-x86 builds fall back to scalar. `FlatIndex` uses the best kernels. No speed figures yet: those come with the benchmark item.
 
 ## Build and test
 

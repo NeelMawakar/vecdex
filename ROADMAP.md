@@ -6,7 +6,7 @@ Work goes in order. Each item ships with tests and documentation. The project is
 
 - [x] **Foundation.** CMake project, Catch2, CI on Linux with address and undefined-behavior sanitizers.
 - [x] **Flat index.** Exact top-k search for L2, inner product and cosine.
-- [ ] **Distance kernels.** AVX2 versions with runtime detection, tested against the scalar ones.
+- [x] **Distance kernels.** AVX2 versions with runtime detection, tested against the scalar ones.
 - [ ] **HNSW build and search.** Insertion, neighbor selection and layered search, with recall tested against the flat index.
 - [ ] **Python bindings.** Build, search and save from NumPy arrays without needless copies.
 - [ ] **Persistence.** Versioned, checksummed, memory-mapped files. Corrupt or truncated files are rejected, with fuzz tests.
