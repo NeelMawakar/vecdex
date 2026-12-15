@@ -4,7 +4,7 @@ Work goes in order. Each item ships with tests and documentation. The project is
 
 ## Version 1
 
-- [ ] **Foundation.** CMake project, Catch2, CI on Linux with address and undefined-behavior sanitizers.
+- [x] **Foundation.** CMake project, Catch2, CI on Linux with address and undefined-behavior sanitizers.
 - [ ] **Flat index.** Exact top-k search for L2, inner product and cosine.
 - [ ] **Distance kernels.** AVX2 versions with runtime detection, tested against the scalar ones.
 - [ ] **HNSW build and search.** Insertion, neighbor selection and layered search, with recall tested against the flat index.

@@ -2,7 +2,7 @@
 
 A vector search engine written from scratch in C++20, with Python bindings and reproducible benchmarks.
 
-**Status:** designed, not built yet. [ROADMAP.md](ROADMAP.md) tracks progress.
+**Status:** foundation built (CMake, Catch2, sanitizer CI); no index yet. [ROADMAP.md](ROADMAP.md) tracks progress.
 
 ## The problem
 
@@ -21,3 +21,13 @@ Python (NumPy) -> bindings -> index (flat or HNSW) -> distance kernels (scalar, 
 - **Benchmarks:** recall against queries per second, beside hnswlib on the same machine, including where hnswlib wins.
 
 Stack: C++20, CMake, Catch2, nanobind, Python. Tested with address, undefined-behavior and thread sanitizers.
+
+## Build and test
+
+```
+cmake -S . -B build            # Catch2 v3.5.2 is fetched from GitHub
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+Sanitizers: add `-DVECDEX_SANITIZE=address` (AddressSanitizer + UBSan) or `-DVECDEX_SANITIZE=thread`. Warnings are errors. CI runs release, address and thread builds on Ubuntu 24.04.
