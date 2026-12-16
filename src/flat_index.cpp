@@ -1,8 +1,11 @@
 #include "vecdex/flat_index.hpp"
 
 #include "vecdex/kernels.hpp"
+#include "persist.hpp"
 
 #include <algorithm>
+#include <cstring>
+#include <memory>
 #include <cmath>
 #include <queue>
 #include <stdexcept>
@@ -41,7 +44,7 @@ void FlatIndex::add(std::uint64_t id, std::span<const float> vec) {
   if (id_set_.count(id) != 0)
     throw std::invalid_argument("duplicate id");
   const std::size_t old = data_.size();
-  data_.insert(data_.end(), vec.begin(), vec.end());
+  data_.append(vec);
   try {
     ids_.push_back(id);
     try {
@@ -65,7 +68,7 @@ std::vector<Neighbor> FlatIndex::search(std::span<const float> query, std::size_
   // Max-heap of the k best so far: the top is the worst of them.
   std::priority_queue<Neighbor, std::vector<Neighbor>, decltype(&closer)> heap(&closer);
   for (std::size_t i = 0; i < ids_.size(); ++i) {
-    Neighbor n{ids_[i], distance(kernels, metric_, query.data(), &data_[i * dim_], dim_)};
+    Neighbor n{ids_[i], distance(kernels, metric_, query.data(), data_.data() + i * dim_, dim_)};
     if (heap.size() < k) {
       heap.push(n);
     } else if (closer(n, heap.top())) {
@@ -79,6 +82,34 @@ std::vector<Neighbor> FlatIndex::search(std::span<const float> query, std::size_
     heap.pop();
   }
   return out;
+}
+
+void FlatIndex::save(const std::string& path) const {
+  persist::Header h;
+  h.kind = persist::kFlat;
+  h.metric = static_cast<std::uint32_t>(metric_);
+  h.dim = static_cast<std::uint32_t>(dim_);
+  h.count = ids_.size();
+  persist::write_file(path, h, ids_.data(), data_.data(), {}, {});
+}
+
+FlatIndex FlatIndex::load(const std::string& path) {
+  auto file = std::make_shared<const MappedFile>(path.c_str());
+  const persist::Header h = persist::parse_and_verify(*file);
+  if (h.kind != persist::kFlat) throw FormatError("file holds a different kind of index (expected flat)");
+  if (h.links_len != 0 || h.rng_len != 0) throw FormatError("flat index file has extra sections");
+  FlatIndex idx(h.dim, static_cast<Metric>(h.metric));
+  const auto n = static_cast<std::size_t>(h.count);
+  idx.ids_.resize(n);
+  if (n > 0) std::memcpy(idx.ids_.data(), file->data() + h.ids_off, n * 8);
+  idx.id_set_.reserve(n);
+  for (std::uint64_t id : idx.ids_)
+    if (!idx.id_set_.insert(id).second) throw FormatError("duplicate id in file");
+  const float* v = reinterpret_cast<const float*>(file->data() + h.vec_off);  // 64-byte aligned
+  for (std::size_t i = 0; i < n * h.dim; ++i)
+    if (!(std::abs(v[i]) <= kMaxAbs)) throw FormatError("stored vector has a NaN, infinity or huge value");
+  idx.data_ = VectorStore(file, v, n * h.dim);
+  return idx;
 }
 
 }  // namespace vecdex

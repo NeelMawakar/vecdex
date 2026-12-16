@@ -14,6 +14,7 @@
 #include "vecdex/flat_index.hpp"
 #include "vecdex/hnsw_index.hpp"
 #include "vecdex/kernels.hpp"
+#include "vecdex/storage.hpp"
 #include "vecdex/version.hpp"
 
 namespace nb = nanobind;
@@ -74,6 +75,10 @@ NB_MODULE(vecdex, m) {
   m.def("simd", [] { return std::string(vecdex::isa_name(vecdex::best_kernels().isa)); },
         "Name of the distance kernels in use on this CPU ('scalar' or 'avx2').");
 
+  // FormatError (a damaged or unsupported file) is a ValueError; IoError is an OSError.
+  nb::exception<vecdex::FormatError>(m, "FormatError", PyExc_ValueError);
+  nb::exception<vecdex::IoError>(m, "IoError", PyExc_OSError);
+
   nb::class_<vecdex::FlatIndex>(m, "FlatIndex", "Exact search; ground truth for recall.")
       .def("__init__", [](vecdex::FlatIndex* self, std::size_t dim, const std::string& metric) {
              new (self) vecdex::FlatIndex(dim, parse_metric(metric));
@@ -82,7 +87,10 @@ NB_MODULE(vecdex, m) {
       .def("__len__", &vecdex::FlatIndex::size)
       .def("add", &add_many<vecdex::FlatIndex>, "ids"_a, "vectors"_a)
       .def("search", [](const vecdex::FlatIndex& i, Vecs q, std::size_t k) { return search_many(i, q, k); },
-           "queries"_a, "k"_a = 10);
+           "queries"_a, "k"_a = 10)
+      .def("save", &vecdex::FlatIndex::save, "path"_a, "Write the index to a file (atomically).")
+      .def_static("load", &vecdex::FlatIndex::load, "path"_a,
+                  "Memory-map a saved index. Raises vecdex.FormatError if the file is damaged.");
 
   nb::class_<vecdex::HnswIndex>(m, "HnswIndex", "Approximate search on an HNSW graph.")
       .def("__init__", [](vecdex::HnswIndex* self, std::size_t dim, const std::string& metric,
@@ -94,5 +102,8 @@ NB_MODULE(vecdex, m) {
       .def("add", &add_many<vecdex::HnswIndex>, "ids"_a, "vectors"_a)
       .def("search", [](const vecdex::HnswIndex& i, Vecs q, std::size_t k, std::size_t ef) {
              return search_many(i, q, k, ef);
-           }, "queries"_a, "k"_a = 10, "ef"_a = 50);
+           }, "queries"_a, "k"_a = 10, "ef"_a = 50)
+      .def("save", &vecdex::HnswIndex::save, "path"_a, "Write the index to a file (atomically).")
+      .def_static("load", &vecdex::HnswIndex::load, "path"_a,
+                  "Memory-map a saved index. Raises vecdex.FormatError if the file is damaged.");
 }

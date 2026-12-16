@@ -110,3 +110,42 @@ def test_errors(cls):
 def test_module_info():
     assert vecdex.simd() in ("scalar", "avx2")
     assert vecdex.__version__.count(".") == 2
+
+
+@pytest.mark.parametrize("cls", [vecdex.FlatIndex, vecdex.HnswIndex])
+def test_save_and_load_round_trip(cls, tmp_path):
+    x = clustered(300, 16, 1)
+    q = clustered(20, 16, 2)
+    idx = cls(16, "cosine")
+    idx.add(np.arange(300, dtype=np.uint64) + 10, x)
+    path = str(tmp_path / "index.vdx")
+    idx.save(path)
+    loaded = cls.load(path)
+    assert len(loaded) == 300 and loaded.dim == 16
+    a_ids, a_dist = idx.search(q, 5)
+    b_ids, b_dist = loaded.search(q, 5)
+    assert np.array_equal(a_ids, b_ids) and np.array_equal(a_dist, b_dist)
+    loaded.add(np.array([5000], dtype=np.uint64), x[:1] + 1)  # still usable after loading
+    assert len(loaded) == 301
+
+
+def test_load_errors(tmp_path):
+    with pytest.raises(OSError):
+        vecdex.HnswIndex.load(str(tmp_path / "missing"))
+    bad = tmp_path / "bad.vdx"
+    bad.write_bytes(b"not an index at all" * 20)
+    with pytest.raises(vecdex.FormatError):
+        vecdex.HnswIndex.load(str(bad))
+    with pytest.raises(ValueError):  # FormatError is a ValueError
+        vecdex.FlatIndex.load(str(bad))
+    idx = vecdex.HnswIndex(4)
+    idx.add(np.arange(5, dtype=np.uint64), np.eye(5, 4, dtype=np.float32))
+    good = tmp_path / "good.vdx"
+    idx.save(str(good))
+    data = bytearray(good.read_bytes())
+    data[-5] ^= 0xFF
+    bad.write_bytes(bytes(data))
+    with pytest.raises(vecdex.FormatError, match="checksum"):
+        vecdex.HnswIndex.load(str(bad))
+    with pytest.raises(vecdex.FormatError, match="hnsw|kind|flat"):
+        vecdex.FlatIndex.load(str(good))

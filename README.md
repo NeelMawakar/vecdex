@@ -2,7 +2,7 @@
 
 A vector search engine written from scratch in C++20, with Python bindings and reproducible benchmarks.
 
-**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; Python bindings done; persistence and the rest not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
+**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; Python bindings done; persistence (versioned, checksummed, memory-mapped files) done; concurrency and the rest not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
 
 ## The problem
 
@@ -63,7 +63,16 @@ idx.add(np.arange(len(x), dtype=np.uint64), x)                    # x: float32 (
 ids, dist = idx.search(queries, k=10, ef=100)                     # both shape (n_queries, k)
 ```
 
-`vecdex.FlatIndex` has the same interface and gives exact answers. Inputs that are C-contiguous float32 (ids: uint64) are read in place; other dtypes or layouts are converted by nanobind, which copies. The index always keeps its own copy of what it stores. If fewer than k results exist, ids are padded with `2**64-1` and distances with `inf`. `add` is not atomic across a batch: rows before a rejected row stay added. Errors are `ValueError`/`TypeError`. Saving to disk arrives with the persistence item. The Python tests run under ctest when `VECDEX_BUILD_PYTHON=ON`.
+`vecdex.FlatIndex` has the same interface and gives exact answers. Inputs that are C-contiguous float32 (ids: uint64) are read in place; other dtypes or layouts are converted by nanobind, which copies. The index always keeps its own copy of what it stores. If fewer than k results exist, ids are padded with `2**64-1` and distances with `inf`. `add` is not atomic across a batch: rows before a rejected row stay added. Errors are `ValueError`/`TypeError`. The Python tests run under ctest when `VECDEX_BUILD_PYTHON=ON`.
+
+## Saving and loading
+
+```python
+idx.save("index.vdx")                       # written to index.vdx.tmp, fsynced, renamed
+idx = vecdex.HnswIndex.load("index.vdx")    # or vecdex.FlatIndex.load; raises vecdex.FormatError if damaged
+```
+
+C++: `idx.save(path)` and `HnswIndex::load(path)` / `FlatIndex::load(path)` (throw `vecdex::IoError` / `vecdex::FormatError`). Loading memory-maps the file and verifies two CRC-32 checksums and the graph's structure before returning, so a truncated, corrupted or hand-edited file is rejected with `FormatError` rather than crashing a later search. Vectors are read from the mapping without copying; the HNSW graph is copied into memory; the first `add` on a loaded index copies the vectors out. A loaded HNSW index keeps the saved random state, so later inserts behave as if it had never been saved. Linux/POSIX only (uses `mmap`). Layout: [docs/FORMAT.md](docs/FORMAT.md). Overwriting a mapped file in place from another process is not supported; `save` replaces by rename, which is safe. Load time has not been measured yet.
 
 ## Build and test
 
