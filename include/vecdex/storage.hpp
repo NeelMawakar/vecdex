@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -48,6 +50,36 @@ class MappedFile {
  private:
   const unsigned char* data_ = nullptr;
   std::size_t size_ = 0;
+};
+
+// Locks shared by an index and its moves. `writer` serialises add() and save(); `rw`
+// protects the data that search() reads: searches take it shared, and a writer takes it
+// exclusively only for the short step that publishes a new element.
+// glibc's reader-writer lock prefers readers, so a steady stream of searches can starve a
+// writer forever (seen in these tests: they never finished). This wrapper adds a gate: a
+// writer holds the gate while it waits for current readers to leave, and new readers queue
+// behind it. Works with std::shared_lock and std::unique_lock.
+class FairSharedMutex {
+ public:
+  void lock_shared() {
+    std::lock_guard<std::mutex> g(gate_);  // waits while a writer is queued
+    rw_.lock_shared();
+  }
+  void unlock_shared() { rw_.unlock_shared(); }
+  void lock() {
+    std::lock_guard<std::mutex> g(gate_);  // blocks new readers until we hold rw_
+    rw_.lock();
+  }
+  void unlock() { rw_.unlock(); }
+
+ private:
+  std::mutex gate_;
+  std::shared_mutex rw_;
+};
+
+struct Sync {
+  FairSharedMutex rw;
+  std::mutex writer;
 };
 
 // Row-major float storage that either owns its memory or points into a MappedFile.

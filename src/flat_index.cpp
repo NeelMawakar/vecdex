@@ -41,8 +41,8 @@ FlatIndex::FlatIndex(std::size_t dim, Metric metric) : dim_(dim), metric_(metric
 void FlatIndex::add(std::uint64_t id, std::span<const float> vec) {
   if (vec.size() != dim_) throw std::invalid_argument("vector has wrong dimension");
   check_values(vec, "vector");
-  if (id_set_.count(id) != 0)
-    throw std::invalid_argument("duplicate id");
+  std::unique_lock lock(sync_->rw);
+  if (id_set_.count(id) != 0) throw std::invalid_argument("duplicate id");
   const std::size_t old = data_.size();
   data_.append(vec);
   try {
@@ -62,6 +62,7 @@ void FlatIndex::add(std::uint64_t id, std::span<const float> vec) {
 std::vector<Neighbor> FlatIndex::search(std::span<const float> query, std::size_t k) const {
   if (query.size() != dim_) throw std::invalid_argument("query has wrong dimension");
   check_values(query, "query");
+  std::shared_lock lock(sync_->rw);
   if (k == 0 || ids_.empty()) return {};
 
   const Kernels& kernels = best_kernels();
@@ -84,7 +85,17 @@ std::vector<Neighbor> FlatIndex::search(std::span<const float> query, std::size_
   return out;
 }
 
+std::size_t FlatIndex::size() const {
+  std::shared_lock lock(sync_->rw);
+  return ids_.size();
+}
+bool FlatIndex::is_mapped() const {
+  std::shared_lock lock(sync_->rw);
+  return data_.is_mapped();
+}
+
 void FlatIndex::save(const std::string& path) const {
+  std::shared_lock lock(sync_->rw);  // a consistent snapshot; adds wait, searches do not
   persist::Header h;
   h.kind = persist::kFlat;
   h.metric = static_cast<std::uint32_t>(metric_);
