@@ -1,7 +1,7 @@
 """Measure the demo: does LSA find the right module, and does HNSW agree with exact search?
 
-Queries and answers were written by hand by the project author before looking at results
-(see QUERIES). A hit means one of the top-10 results belongs to an accepted module.
+Queries and accepted modules were written by hand and not tuned afterwards (see QUERIES;
+the accepted sets are generous). A hit means one of the top-10 results belongs to an accepted module.
 Run: PYTHONPATH=build/python python3 demo/evaluate.py
 """
 import platform

@@ -93,6 +93,33 @@ def test_lsa_places_same_theme_closer():
     assert sims[30:60].mean() > sims[:30].mean() + 0.2 and sims[30:60].mean() > sims[60:].mean() + 0.2
 
 
+def test_lsa_latent_link_between_words_that_never_share_a_document():
+    # 'alpha' and 'beta' never occur together, but both co-occur with 'gamma'; 'omega' docs are unrelated.
+    docs = ([{"name": f"a.{i}", "doc": "alpha gamma delta"} for i in range(10)]
+            + [{"name": f"b.{i}", "doc": "beta gamma delta"} for i in range(10)]
+            + [{"name": f"o.{i}", "doc": "omega sigma kappa"} for i in range(10)])
+    texts = [ss.doc_text(d) for d in docs]
+    m = ss.Lsa.fit(texts, dim=2, min_df=2)
+    sims = m.encode(texts) @ m.encode(["alpha"])[0]
+    assert sims[10:20].mean() > sims[20:].mean() + 0.3
+    # exact keyword matching would give the beta documents a score of exactly zero
+    assert (m.tfidf(texts[10:20]) @ m.tfidf(["alpha"])[0]).max() == 0
+
+
+def test_build_rejects_empty_corpus_and_long_docs_are_truncated():
+    pytest.importorskip("vecdex")
+    with pytest.raises(ValueError):
+        ss.Searcher.build([])
+    long = '"""' + "word " * 600 + '"""'
+    (_, doc), = ss.extract_docs(long, "m")
+    assert len(doc) == 1200
+
+
+def test_real_stdlib_corpus_is_nonempty():
+    names = {d["name"] for d in ss.stdlib_corpus()}
+    assert len(names) > 1000 and "argparse" in names
+
+
 def test_lsa_rejects_tiny_corpus_and_roundtrips(tmp_path):
     with pytest.raises(ValueError):
         ss.Lsa.fit(["one"], min_df=3)

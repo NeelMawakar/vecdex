@@ -118,7 +118,7 @@ class Lsa:
     @classmethod
     def fit(cls, texts, dim=128, max_vocab=4096, min_df=3, chunk=2000):
         toks = [tokenize(t) for t in texts]
-        df = Counter(w for t in toks for w in set(t))
+        df = Counter(w for t in toks for w in dict.fromkeys(t))
         words = [w for w, c in df.most_common() if c >= min_df][:max_vocab]
         if len(words) < 2:
             raise ValueError("corpus too small: fewer than 2 words appear in min_df documents")
@@ -182,6 +182,8 @@ class Searcher:
     @classmethod
     def build(cls, docs, dim=128, m=16, ef_construction=200):
         import vecdex
+        if not docs:
+            raise ValueError("no documents to index")
         model = Lsa.fit([doc_text(d) for d in docs], dim=dim)
         vecs = model.encode([doc_text(d) for d in docs])
         keep = np.flatnonzero(np.linalg.norm(vecs, axis=1) > 0)   # cosine is undefined for zero vectors

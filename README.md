@@ -85,14 +85,14 @@ A filtered HNSW search walks the graph through rejected vectors but counts only 
 pip install nanobind numpy pytest
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVECDEX_BUILD_PYTHON=ON && cmake --build build -j
 export PYTHONPATH=build/python
-python3 demo/semsearch.py build                      # about 15 s; writes demo/cache/ (git-ignored)
+python3 demo/semsearch.py build                      # a few seconds; writes demo/cache/ (git-ignored)
 python3 demo/semsearch.py query run an external program and capture its output
 python3 demo/evaluate.py                             # the measurements below
 ```
 
 There are no pretrained weights and no network access. The embedding is latent semantic analysis (Deerwester et al., 1990), written for this project: TF-IDF vectors projected on their top singular directions, found by an eigendecomposition of the term-term Gram matrix accumulated in chunks. The honest limit: it only knows which words appear in the same docstrings, so it is much weaker than a neural embedding and cannot tell that "email" and "smtp" are related unless the corpus says so.
 
-Measured on 2026-12-16 with `python3 demo/evaluate.py` (4-core Intel Xeon, AVX2, Python 3.13.18, numpy 2.5.3, one thread, M=16, ef_construction=200, ef=100, k=10, 3,757 documents). 30 queries and their accepted modules were written by hand in `demo/evaluate.py`; a hit means one of the top 10 belongs to an accepted module. With 30 queries one query is 3.3 points, so small differences mean nothing.
+Measured on 2026-12-16 with `python3 demo/evaluate.py` (x86-64 Xeon-class VM with 4 cores and AVX2, Python 3.13.18, numpy 2.5.3, vecdex search with `threads=1`, M=16, ef_construction=200, ef=100, k=10, 3,757 documents). 30 queries and their accepted modules were written by hand and not tuned afterwards (the accepted sets are generous, e.g. `time` counts for a date query) in `demo/evaluate.py`; a hit means one of the top 10 belongs to an accepted module. With 30 queries one query is 3.3 points, so small differences mean nothing.
 
 | method | hit@10 | HNSW recall@10 vs exact | ms/query |
 |---|---|---|---|
