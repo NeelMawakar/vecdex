@@ -2,7 +2,7 @@
 
 A vector search engine written from scratch in C++20, with Python bindings and reproducible benchmarks.
 
-**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; Python bindings done; persistence (versioned, checksummed, memory-mapped files) done; concurrency done; deletes and filtered search done; benchmarks done; the demo not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
+**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; Python bindings done; persistence (versioned, checksummed, memory-mapped files) done; concurrency done; deletes and filtered search done; benchmarks done; demo done. Version 1 is complete. [ROADMAP.md](ROADMAP.md) tracks progress.
 
 ## The problem
 
@@ -76,6 +76,33 @@ idx = idx.compact()                                    # HnswIndex only: rebuild
 C++: `remove(id)` (returns false if absent), and `search(query, k, ef, filter)` where `filter` is a `std::function<bool(uint64_t)>`; `FlatIndex::search(query, k, filter)`. `FlatIndex::remove` really deletes (the last vector takes its place). `HnswIndex::remove` writes a *tombstone*: the node stays in the graph, still routing searches, but is never returned, and `size()` no longer counts it (`deleted_count()` does). Its memory is only freed by `compacted()`, which re-inserts the live vectors into a new index. A deleted id can be added again. Tombstones are saved in the file (format version 2, see docs/FORMAT.md); a file with no deletions is still written as version 1.
 
 A filtered HNSW search walks the graph through rejected vectors but counts only accepted ones towards `ef`. If a sample of 256 vectors suggests fewer than a quarter pass the filter, it scans the accepted vectors exactly instead. Measurements, with the commands, hardware and the unfavourable results, are in docs/DECISIONS.md. Run them yourself with `cmake -S . -B build -DVECDEX_BUILD_TOOLS=ON && cmake --build build --target measure_deletes && ./build/measure_deletes`.
+
+## Demo: search the Python standard library by meaning
+
+`demo/semsearch.py` indexes the docstrings of the public modules, classes, functions and methods of your installed Python standard library (about 3,700 entries; PSF license; read from your own Python and never copied into this repository) and answers free-text queries through `vecdex.HnswIndex` with cosine distance.
+
+```
+pip install nanobind numpy pytest
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVECDEX_BUILD_PYTHON=ON && cmake --build build -j
+export PYTHONPATH=build/python
+python3 demo/semsearch.py build                      # a few seconds; writes demo/cache/ (git-ignored)
+python3 demo/semsearch.py query run an external program and capture its output
+python3 demo/evaluate.py                             # the measurements below
+```
+
+There are no pretrained weights and no network access. The embedding is latent semantic analysis (Deerwester et al., 1990), written for this project: TF-IDF vectors projected on their top singular directions, found by an eigendecomposition of the term-term Gram matrix accumulated in chunks. The honest limit: it only knows which words appear in the same docstrings, so it is much weaker than a neural embedding and cannot tell that "email" and "smtp" are related unless the corpus says so.
+
+Measured on 2026-12-16 with `python3 demo/evaluate.py` (x86-64 Xeon-class VM with 4 cores and AVX2, Python 3.13.18, numpy 2.5.3, vecdex search with `threads=1`, M=16, ef_construction=200, ef=100, k=10, 3,757 documents). 30 queries and their accepted modules were written by hand and not tuned afterwards (the accepted sets are generous, e.g. `time` counts for a date query) in `demo/evaluate.py`; a hit means one of the top 10 belongs to an accepted module. With 30 queries one query is 3.3 points, so small differences mean nothing.
+
+| method | hit@10 | HNSW recall@10 vs exact | ms/query |
+|---|---|---|---|
+| LSA dim 32 | 0.57 | 1.000 | 0.035 |
+| LSA dim 64 | 0.67 | 1.000 | 0.044 |
+| LSA dim 128 (default) | 0.87 | 1.000 | 0.074 |
+| LSA dim 256 | 0.93 | 1.000 | 0.102 |
+| plain TF-IDF, exact keyword match | 0.97 | n/a | n/a |
+
+Plain keyword TF-IDF beat every LSA setting on this corpus, so the latent space did not help here; the demo shows vecdex serving a real corpus, not that LSA is a good retriever. HNSW matched exact search on all 30 queries, but at 3,757 vectors exact search is also fast, so this corpus does not show HNSW's speed advantage (see the benchmarks section for that). Misses at dim 128 include "read and write csv files" and "exact decimal arithmetic".
 
 ## Concurrency
 

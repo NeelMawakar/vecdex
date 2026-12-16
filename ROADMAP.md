@@ -13,7 +13,7 @@ Work goes in order. Each item ships with tests and documentation. The project is
 - [x] **Concurrency.** Parallel search, and inserts during search, clean under the thread sanitizer.
 - [x] **Deletes and filters.** Tombstones and filtered search, with their effect on recall measured.
 - [x] **Benchmarks.** One command that reproduces recall and speed curves beside hnswlib, with hardware and settings recorded.
-- [ ] **Demo.** Semantic search over an openly licensed text collection.
+- [x] **Demo.** Semantic search over an openly licensed text collection.
 
 ## Later
 
