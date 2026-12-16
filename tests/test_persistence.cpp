@@ -190,7 +190,7 @@ TEST_CASE("wrong kind, bad magic and a future version are rejected with clear er
   spit(t.path, bad);
   CHECK_THROWS_WITH(FlatIndex::load(t.path), Catch::Matchers::ContainsSubstring("magic"));
   bad = b;
-  bad[8] = 2;  // version 2
+  bad[8] = 9;  // a version this build does not know
   fix_checksums(bad);
   spit(t.path, bad);
   CHECK_THROWS_WITH(FlatIndex::load(t.path), Catch::Matchers::ContainsSubstring("version"));

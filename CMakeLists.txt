@@ -52,9 +52,16 @@ if(VECDEX_BUILD_TESTS)
     GIT_TAG v3.5.2)
   FetchContent_MakeAvailable(Catch2)
   enable_testing()
-  add_executable(vecdex_tests tests/test_version.cpp tests/test_flat_index.cpp tests/test_hnsw_index.cpp tests/test_kernels.cpp tests/test_persistence.cpp tests/test_concurrency.cpp)
+  add_executable(vecdex_tests tests/test_version.cpp tests/test_flat_index.cpp tests/test_hnsw_index.cpp tests/test_kernels.cpp tests/test_persistence.cpp tests/test_concurrency.cpp tests/test_deletes.cpp)
   target_link_libraries(vecdex_tests PRIVATE vecdex vecdex_warnings Catch2::Catch2WithMain)
   add_test(NAME vecdex_tests COMMAND vecdex_tests)
+endif()
+
+# Measurement programs (not built by default): cmake -DVECDEX_BUILD_TOOLS=ON
+option(VECDEX_BUILD_TOOLS "Build the measurement programs in tools/" OFF)
+if(VECDEX_BUILD_TOOLS)
+  add_executable(measure_deletes tools/measure_deletes.cpp)
+  target_link_libraries(measure_deletes PRIVATE vecdex vecdex_warnings)
 endif()
 
 # Python extension: cmake -DVECDEX_BUILD_PYTHON=ON (needs `pip install nanobind numpy`).

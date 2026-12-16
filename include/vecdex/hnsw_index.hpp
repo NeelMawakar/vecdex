@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <random>
 #include <span>
 #include <unordered_map>
@@ -40,7 +41,8 @@ class HnswIndex {
   HnswIndex(std::size_t dim, Metric metric, HnswParams params = {});
 
   std::size_t dim() const noexcept { return dim_; }
-  std::size_t size() const;
+  std::size_t size() const;           // live vectors (deleted ones are not counted)
+  std::size_t deleted_count() const;  // deleted entries still in the graph
   Metric metric() const noexcept { return metric_; }
   const HnswParams& params() const noexcept { return params_; }
   int max_level() const;  // -1 when empty
@@ -48,11 +50,28 @@ class HnswIndex {
   // Same validation and exceptions as FlatIndex::add.
   void add(std::uint64_t id, std::span<const float> vec);
 
+  // Marks `id` deleted (a tombstone). Returns false if it is not present. A deleted vector
+  // is never returned again and its id can be added again, but it stays in the graph, still
+  // used to route searches (unlinking it would leave holes), and keeps its memory until
+  // compacted(). Searching gets slower and recall can drop as tombstones pile up.
+  bool remove(std::uint64_t id);
+
+  // A new index holding only the live vectors, built by inserting them again in their
+  // original order with the same parameters. The cost is a full build. Throws as add().
+  HnswIndex compacted() const;
+
   // Up to k approximate nearest vectors, nearest first (ties by smaller id).
   // `ef` is the search breadth; it is raised to k if smaller. Larger ef gives
   // higher recall and lower speed. Throws on bad query as FlatIndex::search.
-  std::vector<Neighbor> search(std::span<const float> query, std::size_t k,
-                               std::size_t ef = 50) const;
+  //
+  // With a `filter`, only vectors whose id it accepts are returned. Vectors it rejects are
+  // still walked through, so the graph stays connected, but do not count towards `ef`: the
+  // search keeps going until it has `ef` accepted candidates or has run out of graph. That
+  // gets slow when few vectors pass, so if a sample suggests fewer than a quarter do, the
+  // accepted vectors are scanned exactly instead (then `ef` is irrelevant and the result is
+  // exact). See docs/DECISIONS.md for measurements.
+  std::vector<Neighbor> search(std::span<const float> query, std::size_t k, std::size_t ef = 50,
+                               const IdFilter& filter = {}) const;
 
   // Writes the index (vectors, graph and random state) to `path`, atomically. Throws IoError.
   void save(const std::string& path) const;
@@ -82,11 +101,15 @@ class HnswIndex {
   float dist_nodes(Node a, Node b, Node pending, const float* pending_vec) const noexcept;
   Node greedy(const float* q, Node entry, int level) const;
   // Algorithm 2: returns up to ef nearest found, sorted nearest first.
+  // With `accept` set, nodes it rejects are expanded but never returned or counted in ef.
   std::vector<Cand> search_layer(const float* q, Node entry, std::size_t ef, int level,
-                                 std::vector<std::uint32_t>& visited, std::uint32_t& epoch) const;
+                                 std::vector<std::uint32_t>& visited, std::uint32_t& epoch,
+                                 const std::function<bool(Node)>* accept = nullptr) const;
   // Algorithm 4: pick at most `m` diverse neighbours from candidates sorted nearest first.
   std::vector<Node> select_neighbors(const std::vector<Cand>& sorted, std::size_t m,
                                      Node pending = kNoNode, const float* pending_vec = nullptr) const;
+  bool prefer_scan(const IdFilter& filter) const;
+  std::vector<Neighbor> scan(std::span<const float> query, std::size_t k, const IdFilter& filter) const;
   std::size_t max_links(int level) const noexcept { return level == 0 ? 2 * params_.m : params_.m; }
 
   std::unique_ptr<Sync> sync_ = std::make_unique<Sync>();
@@ -96,7 +119,9 @@ class HnswIndex {
   double level_mult_;
   std::mt19937_64 rng_;
   std::vector<std::uint64_t> ids_;
-  std::unordered_map<std::uint64_t, Node> id_to_node_;
+  std::unordered_map<std::uint64_t, Node> id_to_node_;  // live ids only
+  std::vector<std::uint8_t> deleted_;                   // parallel to ids_
+  std::size_t n_deleted_ = 0;
   VectorStore data_;
   // links_[node][level] = neighbours of node on that level (levels 0..level of node).
   std::vector<std::vector<std::vector<Node>>> links_;

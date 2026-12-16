@@ -53,3 +53,34 @@ glibc's `pthread_rwlock` prefers readers. With four threads searching in a loop 
 Python: `search` and `add` release the GIL. A caller who changes the NumPy array during `add` from another thread would race; documented rather than defended against (copying every batch would cost more than it protects).
 
 Review notes: `FlatIndex::save` first took only the shared lock, so a queued `add` held the reader gate and stalled every search for the length of the save (reviewer measured ~3 s on a 600k x 128 index); saves and adds now queue on the writer mutex first, as HNSW already did. A moved-from index has no lock and is documented as unusable. The Python threading test would pass even if the GIL were still held, so it checks correctness only, not overlap.
+
+## Deletes: real removal in the flat index, tombstones in HNSW
+`FlatIndex` is a plain array, so `remove` moves the last vector into the hole (O(dim)) and the answer is exactly what an index that never held the vector would give (tested against such an index). HNSW cannot do that. Unlinking a node would leave its neighbours with lost links and would need re-selection of every node that pointed at it (the paper does not describe deletion; hnswlib marks nodes deleted, as here). So `HnswIndex::remove` sets a flag: the node keeps routing searches, is never returned and is not counted by `size()`. The price is that memory and graph size do not shrink and search touches dead nodes; `compacted()` rebuilds into a new index when that matters. It is a full rebuild by design: simple, and it restores the same quality as a fresh build. Re-adding a deleted id creates a new node, so a file may hold one id several times, once live and the rest deleted; load checks that live ids are unique.
+
+The graph search treats rejected nodes (deleted or filtered out) like this: they are pushed onto the candidate queue, so the walk continues through them, but are not put in the result set and do not count against `ef`. Without that, a result set of size `ef` could fill with dead nodes and return fewer than `k` live ones. A removed id must not appear in any search that starts after `remove` returns: `remove` takes the exclusive lock (tested with readers running).
+
+Persistence: tombstones need a new section, so there is a format version 2. It is written only when something is deleted, so existing files and fresh indexes still use version 1 (and are readable by old builds). The bitmap is validated: exact length, zero padding bits, no flat-index deletions.
+
+## Filtered search: walk the graph, but scan when the filter is selective
+Filter is a callback on the id, so any predicate works (the Python `allow=` argument builds a set from an array). Walking the graph through rejected nodes gives high recall, but a filter that passes a fraction `p` of vectors needs roughly `ef / p` distance computations before `ef` accepted ones turn up. Measured before adding the fallback (below): at 0.93% accepted, 1560 µs per query against 57 µs for an exact scan of the accepted vectors; at 0.1%, 5107 µs against 54 µs. So `search` samples 256 evenly spaced live nodes, estimates `p`, and scans the accepted vectors exactly when fewer than a quarter pass (measured with ef=50: the scan wins clearly at 10% and ties at 50%; with ef=200 it already wins about 2x at 50%; 25% itself was not measured, and the rule ignores `ef`, so it is a judgement, not a fitted optimum). The estimate costs 256 filter calls per query, and a filter correlated with position in the id order could fool the sample (the step is made odd so that "id % 4 == 0" does not line up with it, but nothing more); that only costs speed, since both paths are correct.
+
+Measured with `tools/measure_deletes.cpp` (`./build/measure_deletes`, defaults n=20000, dim=32, 20 Gaussian clusters, 200 queries, k=10, M=16, ef_construction=200, L2; single thread; Release build; 4 vCPU "Intel Xeon Processor" under Linux 6.18, g++ 13.3; 2026-12-16; µs are wall-clock per query):
+
+| deleted | recall@10 ef=50 | µs ef=50 | recall@10 ef=200 | µs ef=200 | compacted recall ef=50 | compacted µs ef=50 |
+|---|---|---|---|---|---|---|
+| 0% | 0.999 | 47 | 1.000 | 142 | 0.999 | 47 |
+| 10% | 0.998 | 79 | 1.000 | 188 | 0.999 | 40 |
+| 30% | 1.000 | 72 | 1.000 | 165 | 0.999 | 36 |
+| 50% | 1.000 | 84 | 1.000 | 181 | 1.000 | 30 |
+| 70% | 1.000 | 97 | 1.000 | 212 | 1.000 | 24 |
+| 90% | 1.000 | 172 | 1.000 | 569 | 1.000 | 13 |
+
+| ids accepted | recall@10 ef=50 | µs ef=50 | recall@10 ef=200 | µs ef=200 | exact scan µs |
+|---|---|---|---|---|---|
+| 100% | 0.999 | 48 | 1.000 | 159 | 148 |
+| 50% | 1.000 | 110 | 1.000 | 251 | 112 |
+| 10% (scan) | 1.000 | 77 | 1.000 | 75 | 66 |
+| 0.93% (scan) | 1.000 | 60 | 1.000 | 60 | 57 |
+| 0.10% (scan) | 1.000 | 57 | 1.000 | 58 | 55 |
+
+What this does and does not show. Tombstones did *not* hurt recall here (0.998 at worst): the data is easy (clustered, 32 dimensions), the graph stays connected because dead nodes still route, and the cost shows up as time: at 90% deleted a query takes 172 µs against 13 µs on the compacted index, i.e. 13 times slower for the same answers. I have not tried harder data (high intrinsic dimension, deletions concentrated in one cluster), where recall may fall; the benchmark item should include that. The ids in the filter table were chosen at random, unrelated to position; a filter that keeps only one region of space is a different, harder case that is not measured. The "scan" rows are the fallback; the same filters on the graph walk, measured before the fallback existed on the same machine and data, took 188 µs (10%), 1560 µs (0.93%) and 5107 µs (0.1%) at ef=50 (that run was a different execution, so its other numbers differ by a few percent).

@@ -2,11 +2,14 @@
 // float32 (ids: uint64); anything else is converted by nanobind, which copies.
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/string_view.h>
 
 #include <cstdint>
 #include <limits>
+#include <optional>
+#include <unordered_set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -53,6 +56,29 @@ void add_many(Index& idx, Ids ids, Vecs vecs) {
     idx.add(ids.data()[i], {vecs.data() + i * idx.dim(), idx.dim()});
 }
 
+// Removes every id in `ids`; returns how many were present.
+template <class Index>
+std::size_t remove_many(Index& idx, Ids ids) {
+  std::size_t removed = 0;
+  nb::gil_scoped_release release;
+  for (std::size_t i = 0; i < ids.shape(0); ++i) removed += idx.remove(ids.data()[i]) ? 1 : 0;
+  return removed;
+}
+
+// `allow` (a set of ids) becomes a filter. The set must outlive the searches, so it is built
+// here, before the GIL is released, and `keep` owns it.
+struct Allow {
+  std::unordered_set<std::uint64_t> set;
+  vecdex::IdFilter filter;
+  explicit Allow(const std::optional<Ids>& ids) {
+    if (!ids) return;
+    set.insert(ids->data(), ids->data() + ids->shape(0));
+    filter = [this](std::uint64_t id) { return set.count(id) != 0; };
+  }
+  Allow(const Allow&) = delete;
+  Allow& operator=(const Allow&) = delete;
+};
+
 // Returns (ids, distances), each shape (n_queries, k). Missing results (index smaller
 // than k) are padded with id 2**64-1 and distance +inf.
 template <class Index, class... Extra>
@@ -95,9 +121,14 @@ NB_MODULE(vecdex, m) {
       .def_prop_ro("dim", &vecdex::FlatIndex::dim)
       .def("__len__", &vecdex::FlatIndex::size)
       .def("add", &add_many<vecdex::FlatIndex>, "ids"_a, "vectors"_a)
-      .def("search", [](const vecdex::FlatIndex& i, Vecs q, std::size_t k, std::size_t threads) {
-             return search_many(i, q, k, threads);
-           }, "queries"_a, "k"_a = 10, "threads"_a = 1)
+      .def("remove", &remove_many<vecdex::FlatIndex>, "ids"_a,
+           "Delete these ids; returns how many were present. Ids can be added again.")
+      .def("search", [](const vecdex::FlatIndex& i, Vecs q, std::size_t k, std::size_t threads,
+                        const std::optional<Ids>& allow) {
+             Allow a(allow);
+             return search_many(i, q, k, threads, a.filter);
+           }, "queries"_a, "k"_a = 10, "threads"_a = 1, "allow"_a = nb::none(),
+           "Exact k nearest; with allow (array of ids) only those ids can be returned.")
       .def("save", &vecdex::FlatIndex::save, "path"_a, "Write the index to a file (atomically).")
       .def_static("load", &vecdex::FlatIndex::load, "path"_a,
                   "Memory-map a saved index. Raises vecdex.FormatError if the file is damaged.");
@@ -110,9 +141,21 @@ NB_MODULE(vecdex, m) {
       .def_prop_ro("dim", &vecdex::HnswIndex::dim)
       .def("__len__", &vecdex::HnswIndex::size)
       .def("add", &add_many<vecdex::HnswIndex>, "ids"_a, "vectors"_a)
-      .def("search", [](const vecdex::HnswIndex& i, Vecs q, std::size_t k, std::size_t ef, std::size_t threads) {
-             return search_many(i, q, k, threads, ef);
-           }, "queries"_a, "k"_a = 10, "ef"_a = 50, "threads"_a = 1)
+      .def_prop_ro("deleted", &vecdex::HnswIndex::deleted_count,
+                   "Deleted entries still in the graph (see compact).")
+      .def("remove", &remove_many<vecdex::HnswIndex>, "ids"_a,
+           "Mark these ids deleted; returns how many were present. They stay in the graph until compact().")
+      .def("compact", [](const vecdex::HnswIndex& i) {
+             nb::gil_scoped_release release;
+             return i.compacted();
+           },
+           "A new index without the deleted entries (rebuilds the graph).")
+      .def("search", [](const vecdex::HnswIndex& i, Vecs q, std::size_t k, std::size_t ef, std::size_t threads,
+                        const std::optional<Ids>& allow) {
+             Allow a(allow);
+             return search_many(i, q, k, threads, ef, a.filter);
+           }, "queries"_a, "k"_a = 10, "ef"_a = 50, "threads"_a = 1, "allow"_a = nb::none(),
+           "Approximate k nearest; with allow (array of ids) only those ids can be returned.")
       .def("save", &vecdex::HnswIndex::save, "path"_a, "Write the index to a file (atomically).")
       .def_static("load", &vecdex::HnswIndex::load, "path"_a,
                   "Memory-map a saved index. Raises vecdex.FormatError if the file is damaged.");
