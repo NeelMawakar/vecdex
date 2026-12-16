@@ -20,7 +20,7 @@ struct Header {
   std::int32_t max_level = -1;
   std::uint32_t entry = 0;
   std::uint64_t ids_off = 0, ids_len = 0, vec_off = 0, vec_len = 0, links_off = 0, links_len = 0,
-                rng_off = 0, rng_len = 0, file_size = 0;
+                rng_off = 0, rng_len = 0, del_off = 0, del_len = 0, file_size = 0;
   std::uint32_t payload_crc = 0;
 };
 
@@ -31,8 +31,11 @@ void layout(Header& h);
 
 // Writes `path` atomically: a temporary file in the same directory, fsync, rename. The
 // sections are written in order; `links` and `rng` may be empty.
+// `deleted` is the bitmap of deleted nodes (bit i of byte i/8), or empty when there are none;
+// a non-empty one makes the file version 2.
 void write_file(const std::string& path, Header h, const std::uint64_t* ids, const float* vecs,
-                const std::vector<unsigned char>& links, const std::string& rng);
+                const std::vector<unsigned char>& links, const std::string& rng,
+                const std::vector<unsigned char>& deleted = {});
 
 // Validates magic, version, sizes and both checksums of the mapped bytes and returns the
 // header. Throws FormatError. Everything it returns has been bounds-checked against the file.

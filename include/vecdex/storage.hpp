@@ -25,7 +25,8 @@ struct IoError : std::runtime_error {
 
 namespace format {
 inline constexpr std::size_t kHeaderSize = 192;
-inline constexpr std::uint32_t kVersion = 1;
+inline constexpr std::uint32_t kVersion = 1;         // no deleted entries
+inline constexpr std::uint32_t kVersionDeleted = 2;  // adds the deleted-entries bitmap
 inline constexpr std::size_t kPayloadCrcOffset = 120;  // u32, over bytes [kHeaderSize, file_size)
 inline constexpr std::size_t kHeaderCrcOffset = 136;   // u32, over the header with these 4 bytes zeroed
 }  // namespace format
@@ -94,9 +95,12 @@ class VectorStore {
   bool is_mapped() const noexcept { return mapped_ != nullptr; }
   void append(std::span<const float> v);
   void resize(std::size_t n);  // shrink only (used to undo an append)
+  // Overwrites floats [at, at + v.size()) (materializes a mapped store first).
+  void overwrite(std::size_t at, std::span<const float> v);
+
+  void materialize();  // copy a mapped store into owned memory; invalidates data()
 
  private:
-  void materialize();
   std::vector<float> owned_;
   std::shared_ptr<const MappedFile> file_;
   const float* mapped_ = nullptr;

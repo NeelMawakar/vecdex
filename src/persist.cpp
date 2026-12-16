@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cerrno>
@@ -65,6 +66,10 @@ void VectorStore::append(std::span<const float> v) {
   materialize();
   owned_.insert(owned_.end(), v.begin(), v.end());
 }
+void VectorStore::overwrite(std::size_t at, std::span<const float> v) {
+  materialize();
+  std::copy(v.begin(), v.end(), owned_.begin() + static_cast<std::ptrdiff_t>(at));
+}
 void VectorStore::resize(std::size_t n) {
   materialize();
   owned_.resize(n);
@@ -88,6 +93,7 @@ void encode(const Header& h, unsigned char* b) {
   put(b, 48, h.max_level); put(b, 52, h.entry);
   put(b, 56, h.ids_off); put(b, 64, h.ids_len); put(b, 72, h.vec_off); put(b, 80, h.vec_len);
   put(b, 88, h.links_off); put(b, 96, h.links_len); put(b, 104, h.rng_off); put(b, 112, h.rng_len);
+  put(b, 144, h.del_off); put(b, 152, h.del_len);
   put(b, format::kPayloadCrcOffset, h.payload_crc);
   put(b, 128, h.file_size);
   put(b, format::kHeaderCrcOffset, std::uint32_t{0});
@@ -107,13 +113,17 @@ void layout(Header& h) {
   h.vec_len = h.count * h.dim * 4;
   h.links_off = h.vec_off + h.vec_len;
   h.rng_off = h.links_off + h.links_len;
-  h.file_size = h.rng_off + h.rng_len;
+  h.del_off = h.rng_off + h.rng_len;
+  h.file_size = h.del_off + h.del_len;
 }
 
 void write_file(const std::string& path, Header h, const std::uint64_t* ids, const float* vecs,
-                const std::vector<unsigned char>& links, const std::string& rng) {
+                const std::vector<unsigned char>& links, const std::string& rng,
+                const std::vector<unsigned char>& deleted) {
+  h.version = deleted.empty() ? format::kVersion : format::kVersionDeleted;
   h.links_len = links.size();
   h.rng_len = rng.size();
+  h.del_len = deleted.size();
   layout(h);
   // A unique temporary name in the same directory (so rename is atomic), so that two
   // concurrent saves to one path cannot interleave their bytes.
@@ -145,6 +155,7 @@ void write_file(const std::string& path, Header h, const std::uint64_t* ids, con
   emit(vecs, h.vec_len);
   emit(links.data(), links.size());
   emit(rng.data(), rng.size());
+  emit(deleted.data(), deleted.size());
   h.payload_crc = crc;
   encode(h, hdr);
   ok = ok && std::fseek(f, 0, SEEK_SET) == 0 && std::fwrite(hdr, 1, sizeof hdr, f) == sizeof hdr;
@@ -173,9 +184,9 @@ Header parse_and_verify(const MappedFile& f) {
   if (std::memcmp(b, kMagic, 8) != 0) throw FormatError("not a vecdex file (bad magic)");
   Header h;
   h.version = get<std::uint32_t>(b, 8);
-  if (h.version != format::kVersion)
+  if (h.version != format::kVersion && h.version != format::kVersionDeleted)
     throw FormatError("unsupported format version " + std::to_string(h.version) +
-                      " (this build reads version " + std::to_string(format::kVersion) + ")");
+                      " (this build reads versions 1 and 2)");
   unsigned char copy[format::kHeaderSize];
   std::memcpy(copy, b, sizeof copy);
   const auto stored = get<std::uint32_t>(copy, format::kHeaderCrcOffset);
@@ -190,6 +201,7 @@ Header parse_and_verify(const MappedFile& f) {
   h.vec_off = get<std::uint64_t>(b, 72); h.vec_len = get<std::uint64_t>(b, 80);
   h.links_off = get<std::uint64_t>(b, 88); h.links_len = get<std::uint64_t>(b, 96);
   h.rng_off = get<std::uint64_t>(b, 104); h.rng_len = get<std::uint64_t>(b, 112);
+  h.del_off = get<std::uint64_t>(b, 144); h.del_len = get<std::uint64_t>(b, 152);
   h.payload_crc = get<std::uint32_t>(b, format::kPayloadCrcOffset);
   h.file_size = get<std::uint64_t>(b, 128);
 
@@ -205,14 +217,20 @@ Header parse_and_verify(const MappedFile& f) {
   if (__builtin_mul_overflow(h.count, std::uint64_t{h.dim}, &cd) || cd > size / 4)
     throw FormatError("count * dim is larger than the file");
   // layout() adds these lengths in u64; bound each by the file size first so no sum wraps.
-  if (h.links_off > size || h.links_len > size || h.rng_off > size || h.rng_len > size)
+  if (h.links_off > size || h.links_len > size || h.rng_off > size || h.rng_len > size ||
+      h.del_off > size || h.del_len > size)
     throw FormatError("section lies outside the file");
   if (h.kind == kFlat && (h.links_len != 0 || h.rng_len != 0))
     throw FormatError("flat index file has extra sections");
+  // The deleted bitmap exists exactly in version 2 files of HNSW indexes: one bit per node.
+  if (h.kind == kFlat && h.del_len != 0) throw FormatError("flat index file has extra sections");
+  if (h.version == format::kVersion ? h.del_len != 0
+                                    : (h.count == 0 || h.del_len != (h.count + 7) / 8))
+    throw FormatError("deleted-entries section does not match the version or count");
   Header e = h;
   layout(e);
   if (e.ids_off != h.ids_off || e.ids_len != h.ids_len || e.vec_off != h.vec_off ||
-      e.vec_len != h.vec_len || e.links_off != h.links_off || e.rng_off != h.rng_off ||
+      e.vec_len != h.vec_len || e.links_off != h.links_off || e.rng_off != h.rng_off || e.del_off != h.del_off ||
       e.file_size != h.file_size)
     throw FormatError("section layout is inconsistent");
   if (crc32(b + format::kHeaderSize, size - format::kHeaderSize) != h.payload_crc)

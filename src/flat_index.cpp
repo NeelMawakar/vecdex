@@ -10,7 +10,7 @@
 #include <queue>
 #include <stdexcept>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 
 namespace vecdex {
 namespace {
@@ -43,13 +43,13 @@ void FlatIndex::add(std::uint64_t id, std::span<const float> vec) {
   check_values(vec, "vector");
   std::lock_guard writer(sync_->writer);  // queue here, not at the reader gate
   std::unique_lock lock(sync_->rw);
-  if (id_set_.count(id) != 0) throw std::invalid_argument("duplicate id");
+  if (slot_.count(id) != 0) throw std::invalid_argument("duplicate id");
   const std::size_t old = data_.size();
   data_.append(vec);
   try {
     ids_.push_back(id);
     try {
-      id_set_.insert(id);
+      slot_.emplace(id, ids_.size() - 1);
     } catch (...) {
       ids_.pop_back();
       throw;
@@ -60,7 +60,28 @@ void FlatIndex::add(std::uint64_t id, std::span<const float> vec) {
   }
 }
 
-std::vector<Neighbor> FlatIndex::search(std::span<const float> query, std::size_t k) const {
+bool FlatIndex::remove(std::uint64_t id) {
+  std::lock_guard writer(sync_->writer);
+  std::unique_lock lock(sync_->rw);
+  auto it = slot_.find(id);
+  if (it == slot_.end()) return false;
+  const std::size_t at = it->second, last = ids_.size() - 1;
+  if (at != last) {
+    // Copy the last vector over the removed one first: it is the only step that can throw
+    // (copying a mapped store into memory), so a failure leaves the index unchanged.
+    data_.materialize();  // before taking a pointer into the store: this invalidates data()
+    data_.overwrite(at * dim_, {data_.data() + last * dim_, dim_});
+    ids_[at] = ids_[last];
+    slot_[ids_[at]] = at;
+  }
+  data_.resize(last * dim_);
+  ids_.pop_back();
+  slot_.erase(id);
+  return true;
+}
+
+std::vector<Neighbor> FlatIndex::search(std::span<const float> query, std::size_t k,
+                                        const IdFilter& filter) const {
   if (query.size() != dim_) throw std::invalid_argument("query has wrong dimension");
   check_values(query, "query");
   std::shared_lock lock(sync_->rw);
@@ -70,6 +91,7 @@ std::vector<Neighbor> FlatIndex::search(std::span<const float> query, std::size_
   // Max-heap of the k best so far: the top is the worst of them.
   std::priority_queue<Neighbor, std::vector<Neighbor>, decltype(&closer)> heap(&closer);
   for (std::size_t i = 0; i < ids_.size(); ++i) {
+    if (filter && !filter(ids_[i])) continue;
     Neighbor n{ids_[i], distance(kernels, metric_, query.data(), data_.data() + i * dim_, dim_)};
     if (heap.size() < k) {
       heap.push(n);
@@ -115,9 +137,9 @@ FlatIndex FlatIndex::load(const std::string& path) {
   const auto n = static_cast<std::size_t>(h.count);
   idx.ids_.resize(n);
   if (n > 0) std::memcpy(idx.ids_.data(), file->data() + h.ids_off, n * 8);
-  idx.id_set_.reserve(n);
-  for (std::uint64_t id : idx.ids_)
-    if (!idx.id_set_.insert(id).second) throw FormatError("duplicate id in file");
+  idx.slot_.reserve(n);
+  for (std::size_t i = 0; i < n; ++i)
+    if (!idx.slot_.emplace(idx.ids_[i], i).second) throw FormatError("duplicate id in file");
   const float* v = reinterpret_cast<const float*>(file->data() + h.vec_off);  // 64-byte aligned
   for (std::size_t i = 0; i < n * h.dim; ++i)
     if (!(std::abs(v[i]) <= kMaxAbs)) throw FormatError("stored vector has a NaN, infinity or huge value");
