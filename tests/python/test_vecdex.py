@@ -149,3 +149,42 @@ def test_load_errors(tmp_path):
         vecdex.HnswIndex.load(str(bad))
     with pytest.raises(vecdex.FormatError, match="hnsw|kind|flat"):
         vecdex.FlatIndex.load(str(good))
+
+
+@pytest.mark.parametrize("cls", [vecdex.FlatIndex, vecdex.HnswIndex])
+def test_threaded_search_equals_serial(cls):
+    x = clustered(500, 16, 1)
+    q = clustered(100, 16, 2)
+    idx = cls(16, "l2")
+    idx.add(np.arange(500, dtype=np.uint64), x)
+    a = idx.search(q, 5)
+    for threads in (0, 2, 8):
+        b = idx.search(q, 5, threads=threads)
+        assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+
+
+def test_python_threads_search_while_adding():
+    import threading
+    x = clustered(1500, 16, 3)
+    q = clustered(20, 16, 4)
+    idx = vecdex.HnswIndex(16, "l2", m=8, ef_construction=50)
+    idx.add(np.arange(50, dtype=np.uint64), x[:50])
+    errors, stop = [], threading.Event()
+
+    def reader():
+        try:
+            while not stop.is_set():
+                ids, dist = idx.search(q, 5)
+                assert ids.shape == (20, 5) and np.all(np.isfinite(dist))
+        except Exception as e:  # pragma: no cover
+            errors.append(e)
+
+    ts = [threading.Thread(target=reader) for _ in range(3)]
+    for t in ts:
+        t.start()
+    for lo in range(50, 1500, 100):
+        idx.add(np.arange(lo, lo + 100, dtype=np.uint64)[: len(x[lo:lo + 100])], x[lo:lo + 100])
+    stop.set()
+    for t in ts:
+        t.join()
+    assert not errors and len(idx) == 1500
