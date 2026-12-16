@@ -188,3 +188,56 @@ def test_python_threads_search_while_adding():
     for t in ts:
         t.join()
     assert not errors and len(idx) == 1500
+
+
+def test_flat_remove_and_allow_are_exact():
+    data, queries = clustered(500, 16, 3), clustered(20, 16, 4)
+    ids = np.arange(500, dtype=np.uint64)
+    flat = vecdex.FlatIndex(16)
+    flat.add(ids, data)
+    assert flat.remove(np.array([0, 1, 2, 9999], dtype=np.uint64)) == 3
+    assert len(flat) == 497
+    got, _ = flat.search(queries, 5)
+    assert not np.isin(got, [0, 1, 2]).any()
+    even = ids[ids % 2 == 0]
+    got, _ = flat.search(queries, 5, allow=even)
+    assert (got % 2 == 0).all()
+    # allow with no matching ids: every slot is padding
+    got, dist = flat.search(queries[:1], 3, allow=np.array([10**9], dtype=np.uint64))
+    assert (got == np.iinfo(np.uint64).max).all() and np.isinf(dist).all()
+
+
+def test_hnsw_remove_compact_and_save(tmp_path):
+    data, queries = clustered(1500, 16, 5), clustered(40, 16, 6)
+    ids = np.arange(1500, dtype=np.uint64)
+    h = vecdex.HnswIndex(16, m=12, ef_construction=100)
+    h.add(ids, data)
+    gone = ids[ids % 3 == 0]
+    assert h.remove(gone) == 500
+    assert len(h) == 1000 and h.deleted == 500
+    got, _ = h.search(queries, 10, ef=100)
+    assert not (got % 3 == 0).any()
+
+    live = vecdex.FlatIndex(16)
+    keep = ids[ids % 3 != 0]
+    live.add(keep, data[keep])
+    truth, _ = live.search(queries, 10)
+    assert recall(truth, got) >= 0.9
+
+    path = str(tmp_path / "h.vdx")
+    h.save(path)
+    loaded = vecdex.HnswIndex.load(path)
+    assert len(loaded) == 1000 and loaded.deleted == 500
+    again, _ = loaded.search(queries, 10, ef=100)
+    assert (again == got).all()
+
+    c = h.compact()
+    assert len(c) == 1000 and c.deleted == 0
+    comp, _ = c.search(queries, 10, ef=100)
+    assert recall(truth, comp) >= 0.9
+
+    # filtered search only returns allowed ids
+    allowed = ids[ids % 5 == 1]
+    got, _ = h.search(queries, 5, ef=100, allow=allowed)
+    valid = got[got != np.iinfo(np.uint64).max]
+    assert valid.size > 0 and (valid % 5 == 1).all()

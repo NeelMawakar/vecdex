@@ -70,7 +70,8 @@ HnswIndex::Node HnswIndex::greedy(const float* q, Node entry, int level) const {
 
 std::vector<HnswIndex::Cand> HnswIndex::search_layer(const float* q, Node entry, std::size_t ef,
                                                      int level, std::vector<std::uint32_t>& seen,
-                                                     std::uint32_t& epoch) const {
+                                                     std::uint32_t& epoch,
+                                                     const std::function<bool(Node)>* accept) const {
   // seen[x] == epoch means visited in this call; bumping epoch clears all in O(1).
   if (seen.size() < ids_.size()) seen.resize(ids_.size(), 0);
   if (++epoch == 0) { std::fill(seen.begin(), seen.end(), 0); epoch = 1; }
@@ -79,7 +80,7 @@ std::vector<HnswIndex::Cand> HnswIndex::search_layer(const float* q, Node entry,
   Cand e{dist(q, entry), entry};
   seen[entry] = epoch;
   candidates.push(e);
-  found.push(e);
+  if (!accept || (*accept)(entry)) found.push(e);
   while (!candidates.empty()) {
     Cand c = candidates.top();
     if (found.size() >= ef && c.dist > found.top().dist) break;  // nothing closer can follow
@@ -90,8 +91,10 @@ std::vector<HnswIndex::Cand> HnswIndex::search_layer(const float* q, Node entry,
       float d = dist(q, nb);
       if (found.size() < ef || d < found.top().dist) {
         candidates.push({d, nb});
-        found.push({d, nb});
-        if (found.size() > ef) found.pop();
+        if (!accept || (*accept)(nb)) {
+          found.push({d, nb});
+          if (found.size() > ef) found.pop();
+        }
       }
     }
   }
@@ -132,7 +135,30 @@ std::vector<HnswIndex::Node> HnswIndex::select_neighbors(const std::vector<Cand>
 
 std::size_t HnswIndex::size() const {
   std::shared_lock lock(sync_->rw);
-  return ids_.size();
+  return ids_.size() - n_deleted_;
+}
+std::size_t HnswIndex::deleted_count() const {
+  std::shared_lock lock(sync_->rw);
+  return n_deleted_;
+}
+
+bool HnswIndex::remove(std::uint64_t id) {
+  std::lock_guard writer(sync_->writer);
+  std::unique_lock lock(sync_->rw);
+  auto it = id_to_node_.find(id);
+  if (it == id_to_node_.end()) return false;
+  deleted_[it->second] = 1;
+  ++n_deleted_;
+  id_to_node_.erase(it);
+  return true;
+}
+
+HnswIndex HnswIndex::compacted() const {
+  std::lock_guard writer(sync_->writer);  // no concurrent add/remove; searches may continue
+  HnswIndex out(dim_, metric_, params_);
+  for (std::size_t i = 0; i < ids_.size(); ++i)
+    if (!deleted_[i]) out.add(ids_[i], {vec(static_cast<Node>(i)), dim_});
+  return out;
 }
 int HnswIndex::max_level() const {
   std::shared_lock lock(sync_->rw);
@@ -205,7 +231,10 @@ void HnswIndex::add(std::uint64_t id, std::span<const float> v) {
       try {
         links_.push_back(std::move(new_links));
         try {
-          id_to_node_.emplace(id, n);
+          deleted_.push_back(0);
+          try {
+            id_to_node_.emplace(id, n);
+          } catch (...) { deleted_.pop_back(); throw; }
         } catch (...) { links_.pop_back(); throw; }
       } catch (...) { ids_.pop_back(); throw; }
     } catch (...) { data_.resize(old_data); throw; }
@@ -221,17 +250,59 @@ void HnswIndex::add(std::uint64_t id, std::span<const float> v) {
   }
 }
 
+// Walking the graph with a selective filter costs about ef / (fraction accepted) distance
+// computations, while an exact scan costs one per accepted vector plus one filter call per
+// vector. Measured crossover (docs/DECISIONS.md) is near a quarter, so estimate the fraction
+// from an evenly spaced sample of live nodes and scan below that. A wrong estimate only
+// costs speed: both paths return correct results. Caller holds the shared lock.
+bool HnswIndex::prefer_scan(const IdFilter& filter) const {
+  constexpr std::size_t kSample = 256;
+  const std::size_t n = ids_.size();
+  const std::size_t step = std::max<std::size_t>(1, n / kSample);
+  std::size_t seen = 0, accepted = 0;
+  for (std::size_t i = 0; i < n; i += step) {
+    if (deleted_[i]) continue;
+    ++seen;
+    accepted += filter(ids_[i]) ? 1 : 0;
+  }
+  return accepted * 4 < seen;
+}
+
+std::vector<Neighbor> HnswIndex::scan(std::span<const float> query, std::size_t k,
+                                      const IdFilter& filter) const {
+  std::vector<Neighbor> out;
+  for (std::size_t i = 0; i < ids_.size(); ++i) {
+    if (deleted_[i] || !filter(ids_[i])) continue;
+    out.push_back({ids_[i], dist(query.data(), static_cast<Node>(i))});
+  }
+  auto closer = [](const Neighbor& a, const Neighbor& b) {
+    return a.distance != b.distance ? a.distance < b.distance : a.id < b.id;
+  };
+  if (out.size() > k) {
+    std::partial_sort(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(k), out.end(), closer);
+    out.resize(k);
+  } else {
+    std::sort(out.begin(), out.end(), closer);
+  }
+  return out;
+}
+
 std::vector<Neighbor> HnswIndex::search(std::span<const float> query, std::size_t k,
-                                        std::size_t ef) const {
+                                        std::size_t ef, const IdFilter& filter) const {
   if (query.size() != dim_) throw std::invalid_argument("query has wrong dimension");
   check_values(query, "query");
   std::shared_lock lock(sync_->rw);
-  if (k == 0 || ids_.empty()) return {};
+  if (k == 0 || ids_.size() == n_deleted_) return {};
   Node ep = entry_;
   for (int l = max_level_; l > 0; --l) ep = greedy(query.data(), ep, l);
+  if (filter && prefer_scan(filter)) return scan(query, k, filter);
   std::vector<std::uint32_t> seen;
   std::uint32_t epoch = 0;
-  auto found = search_layer(query.data(), ep, std::max(ef, k), 0, seen, epoch);
+  std::function<bool(Node)> accept;
+  if (n_deleted_ != 0 || filter)
+    accept = [&](Node n) { return !deleted_[n] && (!filter || filter(ids_[n])); };
+  auto found = search_layer(query.data(), ep, std::max(ef, k), 0, seen, epoch,
+                            accept ? &accept : nullptr);
   std::vector<Neighbor> out;
   for (const Cand& c : found) out.push_back({ids_[c.node], c.dist});
   std::sort(out.begin(), out.end(), [](const Neighbor& a, const Neighbor& b) {
@@ -288,7 +359,13 @@ void HnswIndex::save(const std::string& path) const {
   }
   std::ostringstream rng;
   rng << rng_;  // text form of the standard engine state (312 words and a position)
-  persist::write_file(path, h, ids_.data(), data_.data(), links, rng.str());
+  std::vector<unsigned char> bitmap;  // one bit per node, only if something is deleted
+  if (n_deleted_ != 0) {
+    bitmap.assign((ids_.size() + 7) / 8, 0);
+    for (std::size_t i = 0; i < ids_.size(); ++i)
+      if (deleted_[i]) bitmap[i / 8] = static_cast<unsigned char>(bitmap[i / 8] | (1u << (i % 8)));
+  }
+  persist::write_file(path, h, ids_.data(), data_.data(), links, rng.str(), bitmap);
 }
 
 HnswIndex HnswIndex::load(const std::string& path) {
@@ -308,9 +385,19 @@ HnswIndex HnswIndex::load(const std::string& path) {
 
   idx.ids_.resize(n);
   if (n > 0) std::memcpy(idx.ids_.data(), file->data() + h.ids_off, n * 8);
+  idx.deleted_.assign(n, 0);
+  if (h.del_len != 0) {
+    const unsigned char* bits = file->data() + h.del_off;
+    for (std::size_t i = 0; i < n; ++i)
+      if ((bits[i / 8] >> (i % 8)) & 1u) {
+        idx.deleted_[i] = 1;
+        ++idx.n_deleted_;
+      }
+    if (n % 8 != 0 && (bits[n / 8] >> (n % 8)) != 0) throw FormatError("padding bits of the deleted section are set");
+  }
   idx.id_to_node_.reserve(n);
-  for (std::size_t i = 0; i < n; ++i)
-    if (!idx.id_to_node_.emplace(idx.ids_[i], static_cast<Node>(i)).second)
+  for (std::size_t i = 0; i < n; ++i)  // a deleted id may have been added again, so only live ids must be unique
+    if (!idx.deleted_[i] && !idx.id_to_node_.emplace(idx.ids_[i], static_cast<Node>(i)).second)
       throw FormatError("duplicate id in file");
   const float* v = reinterpret_cast<const float*>(file->data() + h.vec_off);  // 64-byte aligned
   for (std::size_t i = 0; i < n * h.dim; ++i)
