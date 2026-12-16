@@ -2,7 +2,7 @@
 
 A vector search engine written from scratch in C++20, with Python bindings and reproducible benchmarks.
 
-**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; Python bindings done; persistence (versioned, checksummed, memory-mapped files) done; concurrency done; deletes and filtered search done; benchmarks and the demo not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
+**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; Python bindings done; persistence (versioned, checksummed, memory-mapped files) done; concurrency done; deletes and filtered search done; benchmarks done; the demo not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
 
 ## The problem
 
@@ -81,7 +81,7 @@ A filtered HNSW search walks the graph through rejected vectors but counts only 
 
 Both indexes are safe to use from several threads: any number of `search` calls may run while other threads `add` or `save`. Writers take turns. An HNSW `add` does its searching without blocking readers and only excludes them for the short step that publishes the new node and its link changes, so a search sees the index before or after a given add, never halfway. `FlatIndex::add` excludes readers for the whole (short) append. Reads wait for a queued writer, so in practice a stream of searches does not starve inserts (the gate is a plain mutex, so this is not a formal guarantee) (see docs/DECISIONS.md). Building is still one insert at a time: inserts do not run in parallel with each other.
 
-Python: `idx.search(queries, k, threads=4)` splits the query batch over threads (`threads=0` uses every hardware thread; default 1). The GIL is released during `search` and `add`, so ordinary Python threads can search while another adds. Do not modify an array while it is being passed to `add` from another thread. The tests (`tests/test_concurrency.cpp`) run in CI under ThreadSanitizer. No scaling figures yet: they come with the benchmark item.
+Python: `idx.search(queries, k, threads=4)` splits the query batch over threads (`threads=0` uses every hardware thread; default 1). The GIL is released during `search` and `add`, so ordinary Python threads can search while another adds. Do not modify an array while it is being passed to `add` from another thread. The tests (`tests/test_concurrency.cpp`) run in CI under ThreadSanitizer. Scaling figures are in the Benchmarks section.
 
 ## Saving and loading
 
@@ -90,7 +90,25 @@ idx.save("index.vdx")                       # written to index.vdx.tmp, fsynced,
 idx = vecdex.HnswIndex.load("index.vdx")    # or vecdex.FlatIndex.load; raises vecdex.FormatError if damaged
 ```
 
-C++: `idx.save(path)` and `HnswIndex::load(path)` / `FlatIndex::load(path)` (throw `vecdex::IoError` / `vecdex::FormatError`). Loading memory-maps the file and verifies two CRC-32 checksums and the graph's structure before returning, so a truncated, corrupted or hand-edited file is rejected with `FormatError` rather than crashing a later search. Vectors are read from the mapping without copying; the HNSW graph is copied into memory; the first `add` on a loaded index copies the vectors out. A loaded HNSW index keeps the saved random state, so later inserts behave as if it had never been saved. Linux/POSIX only (uses `mmap`). Layout: [docs/FORMAT.md](docs/FORMAT.md). Overwriting a mapped file in place from another process is not supported; `save` replaces by rename, which is safe. Load time has not been measured yet.
+C++: `idx.save(path)` and `HnswIndex::load(path)` / `FlatIndex::load(path)` (throw `vecdex::IoError` / `vecdex::FormatError`). Loading memory-maps the file and verifies two CRC-32 checksums and the graph's structure before returning, so a truncated, corrupted or hand-edited file is rejected with `FormatError` rather than crashing a later search. Vectors are read from the mapping without copying; the HNSW graph is copied into memory; the first `add` on a loaded index copies the vectors out. A loaded HNSW index keeps the saved random state, so later inserts behave as if it had never been saved. Linux/POSIX only (uses `mmap`). Layout: [docs/FORMAT.md](docs/FORMAT.md). Overwriting a mapped file in place from another process is not supported; `save` replaces by rename, which is safe. Load time is in the Benchmarks section.
+
+## Benchmarks
+
+```
+pip install numpy hnswlib nanobind pytest
+cmake -S . -B build -DVECDEX_BUILD_PYTHON=ON && cmake --build build -j
+PYTHONPATH=build/python python3 bench/run.py --data gauss       # about 2 minutes for n=50000
+PYTHONPATH=build/python python3 bench/run.py --data clustered
+```
+
+`bench/run.py` builds vecdex and [hnswlib](https://github.com/nmslib/hnswlib) (pip, Apache-2.0, used only as the comparison) on the same data with the same M and ef_construction, sweeps `ef`, and writes the recall, queries per second, build time, thread scaling and save/load times to `bench/results/` together with the CPU, versions, command and commit. Ground truth is vecdex's exact `FlatIndex`, spot-checked against NumPy. The last run on this repository (2026-12-16, 4 vCPU Intel Xeon under Linux 6.18, n=50000, dim=64, L2, k=10, M=16, ef_construction=200, one query thread, median of three runs) is in [bench/results](bench/results). Headline, from those files:
+
+| data | ef | vecdex recall@10 | vecdex QPS | hnswlib recall@10 | hnswlib QPS |
+|---|---|---|---|---|---|
+| Gaussian, no structure | 320 | 0.9630 | 2532 | 0.9604 | 3531 |
+| 20 clusters | 80 | 0.9875 | 12044 | 0.9835 | 17334 |
+
+At equal `ef` the recall of the two is within about 0.01 (vecdex slightly higher in most rows), but **vecdex is slower: 19 to 36 percent fewer queries per second than hnswlib in every row of both runs**, and its single-threaded build took 13 and 31 percent longer (11.9 s against 10.5 s on Gaussian data, 7.7 s against 5.9 s on clustered data). I have not profiled the gap, so I do not know the cause. Both runs use the same machine, but it is a shared virtual machine: the numbers vary by several percent between runs, and in one thread-scaling row vecdex's 4-thread throughput was 4.5 times its 1-thread figure on 4 vCPUs, which can only be noise or frequency/scheduling effects, not real superlinear scaling. Treat the thread tables as indicative only. Save and load of the 18.5 MB index took 0.07 s and 0.05 s.
 
 ## Build and test
 

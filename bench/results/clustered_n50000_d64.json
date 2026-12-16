@@ -1,0 +1,123 @@
+{
+ "meta": {
+  "date": "2026-12-16",
+  "command": "python3 bench/run.py --data clustered",
+  "cpu": "Intel(R) Xeon(R) Processor",
+  "logical_cpus": 4,
+  "kernel": "6.18.44-fc-v2641",
+  "python": "3.13.18",
+  "numpy": "2.5.5",
+  "hnswlib": "0.8.0",
+  "vecdex_commit": "06e43d7",
+  "vecdex_simd": "avx2",
+  "n": 50000,
+  "dim": 64,
+  "queries": 1000,
+  "k": 10,
+  "m": 16,
+  "ef_construction": 200,
+  "data": "clustered",
+  "repeats": 3,
+  "build_seconds": {
+   "vecdex": 7.656917190999934,
+   "hnswlib": 5.885140551000063
+  },
+  "save_seconds": 0.06570881300001474,
+  "load_seconds": 0.04989066400003139,
+  "file_mb": 18.800203,
+  "scaling": [
+   {
+    "threads": 1,
+    "ef": 80,
+    "vecdex_qps": 12197.430984388831,
+    "hnswlib_qps": 17345.235402607446
+   },
+   {
+    "threads": 2,
+    "ef": 80,
+    "vecdex_qps": 25159.18467736411,
+    "hnswlib_qps": 31250.459967690167
+   },
+   {
+    "threads": 4,
+    "ef": 80,
+    "vecdex_qps": 47539.378412193924,
+    "hnswlib_qps": 65015.418081566706
+   }
+  ]
+ },
+ "rows": [
+  {
+   "lib": "vecdex",
+   "ef": 10,
+   "recall": 0.6479,
+   "qps": 52777.87087205797
+  },
+  {
+   "lib": "hnswlib",
+   "ef": 10,
+   "recall": 0.6207999999999999,
+   "qps": 82333.21123323054
+  },
+  {
+   "lib": "vecdex",
+   "ef": 20,
+   "recall": 0.817,
+   "qps": 33238.679545619016
+  },
+  {
+   "lib": "hnswlib",
+   "ef": 20,
+   "recall": 0.7928000000000001,
+   "qps": 49673.18027761547
+  },
+  {
+   "lib": "vecdex",
+   "ef": 40,
+   "recall": 0.936,
+   "qps": 19519.345486666076
+  },
+  {
+   "lib": "hnswlib",
+   "ef": 40,
+   "recall": 0.9256000000000001,
+   "qps": 30058.011963072116
+  },
+  {
+   "lib": "vecdex",
+   "ef": 80,
+   "recall": 0.9875,
+   "qps": 12044.41677386562
+  },
+  {
+   "lib": "hnswlib",
+   "ef": 80,
+   "recall": 0.9835,
+   "qps": 17333.60184240596
+  },
+  {
+   "lib": "vecdex",
+   "ef": 160,
+   "recall": 0.9985999999999999,
+   "qps": 7163.3444615216895
+  },
+  {
+   "lib": "hnswlib",
+   "ef": 160,
+   "recall": 0.998,
+   "qps": 10237.458882536308
+  },
+  {
+   "lib": "vecdex",
+   "ef": 320,
+   "recall": 1.0,
+   "qps": 4226.864187016461
+  },
+  {
+   "lib": "hnswlib",
+   "ef": 320,
+   "recall": 0.9997999999999999,
+   "qps": 5978.633416408557
+  }
+ ]
+}
