@@ -1,6 +1,9 @@
 #include "vecdex/hnsw_index.hpp"
 
 #include <algorithm>
+#include <cstring>
+#include <memory>
+#include <sstream>
 #include <cmath>
 #include <limits>
 #include <queue>
@@ -8,6 +11,7 @@
 #include <string>
 
 #include "vecdex/kernels.hpp"
+#include "persist.hpp"
 
 namespace vecdex {
 namespace {
@@ -177,7 +181,7 @@ void HnswIndex::add(std::uint64_t id, std::span<const float> v) {
 
     // Phase 3: the only steps that can still throw are these appends, undone on failure.
     const std::size_t old_data = data_.size();
-    data_.insert(data_.end(), v.begin(), v.end());
+    data_.append(v);
     try {
       ids_.push_back(id);
       try {
@@ -236,6 +240,118 @@ std::size_t HnswIndex::max_degree(int level) const {
   for (const auto& l : links_)
     if (static_cast<std::size_t>(level) < l.size()) m = std::max(m, l[static_cast<std::size_t>(level)].size());
   return m;
+}
+
+void HnswIndex::save(const std::string& path) const {
+  persist::Header h;
+  h.kind = persist::kHnsw;
+  h.metric = static_cast<std::uint32_t>(metric_);
+  h.dim = static_cast<std::uint32_t>(dim_);
+  h.count = ids_.size();
+  h.m = static_cast<std::uint32_t>(params_.m);
+  h.ef_construction = static_cast<std::uint32_t>(params_.ef_construction);
+  h.seed = params_.seed;
+  h.max_level = max_level_;
+  h.entry = entry_;
+  // Per node: number of levels, then for each level its degree and neighbours.
+  std::vector<unsigned char> links;
+  for (const auto& node : links_) {
+    persist::put_u32(links, static_cast<std::uint32_t>(node.size()));
+    for (const auto& lvl : node) {
+      persist::put_u32(links, static_cast<std::uint32_t>(lvl.size()));
+      for (Node nb : lvl) persist::put_u32(links, nb);
+    }
+  }
+  std::ostringstream rng;
+  rng << rng_;  // text form of the standard engine state (312 words and a position)
+  persist::write_file(path, h, ids_.data(), data_.data(), links, rng.str());
+}
+
+HnswIndex HnswIndex::load(const std::string& path) {
+  auto file = std::make_shared<const MappedFile>(path.c_str());
+  const persist::Header h = persist::parse_and_verify(*file);
+  if (h.kind != persist::kHnsw) throw FormatError("file holds a different kind of index (expected hnsw)");
+  std::unique_ptr<HnswIndex> up;
+  try {
+    up = std::make_unique<HnswIndex>(h.dim, static_cast<Metric>(h.metric),
+                                     HnswParams{h.m, h.ef_construction, h.seed});
+  } catch (const std::invalid_argument& e) {
+    throw FormatError(std::string("bad parameters in file: ") + e.what());
+  }
+  HnswIndex& idx = *up;
+  const auto n = static_cast<std::size_t>(h.count);
+  if (n >= std::numeric_limits<Node>::max()) throw FormatError("too many vectors");
+
+  idx.ids_.resize(n);
+  if (n > 0) std::memcpy(idx.ids_.data(), file->data() + h.ids_off, n * 8);
+  idx.id_to_node_.reserve(n);
+  for (std::size_t i = 0; i < n; ++i)
+    if (!idx.id_to_node_.emplace(idx.ids_[i], static_cast<Node>(i)).second)
+      throw FormatError("duplicate id in file");
+  const float* v = reinterpret_cast<const float*>(file->data() + h.vec_off);  // 64-byte aligned
+  for (std::size_t i = 0; i < n * h.dim; ++i)
+    if (!(std::abs(v[i]) <= kMaxAbs)) throw FormatError("stored vector has a NaN, infinity or huge value");
+
+  // Graph. A neighbour list can be at most as long as the section, so reserve nothing from
+  // untrusted counts; every count is checked against the bytes that remain.
+  persist::Cursor cur{file->data() + h.links_off, file->data() + h.links_off + h.links_len};
+  idx.links_.resize(n);
+  int top = -1;
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::uint32_t levels = cur.u32();
+    if (levels == 0 || levels > 64) throw FormatError("bad level count");
+    top = std::max(top, static_cast<int>(levels) - 1);
+    idx.links_[i].resize(levels);
+    for (std::uint32_t l = 0; l < levels; ++l) {
+      const std::uint32_t deg = cur.u32();
+      if (deg > idx.max_links(static_cast<int>(l))) throw FormatError("node degree exceeds the bound");
+      if (static_cast<std::uint64_t>(cur.end - cur.p) < std::uint64_t{deg} * 4)
+        throw FormatError("links section is truncated");
+      auto& list = idx.links_[i][l];
+      list.resize(deg);
+      for (auto& nb : list) {
+        nb = cur.u32();
+        if (nb >= n || nb == i) throw FormatError("link out of range or to itself");
+      }
+    }
+  }
+  if (cur.p != cur.end) throw FormatError("links section has trailing bytes");
+  // A link on level l must point at a node that exists on level l.
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t l = 0; l < idx.links_[i].size(); ++l)
+      for (Node nb : idx.links_[i][l])
+        if (idx.links_[nb].size() <= l) throw FormatError("link to a node absent from that level");
+  if (n == 0) {
+    if (h.max_level != -1) throw FormatError("empty index with a top level");
+  } else {
+    if (h.max_level != top) throw FormatError("top level does not match the graph");
+    if (h.entry >= n || static_cast<int>(idx.links_[h.entry].size()) - 1 != top)
+      throw FormatError("entry point is not on the top level");
+  }
+  idx.max_level_ = h.max_level;
+  idx.entry_ = n == 0 ? 0 : h.entry;
+
+  // Random state: accept only the layout this standard library writes (312 words, then a
+  // position no larger than 312), because a corrupt position makes the engine read out of
+  // bounds.
+  const std::string text(reinterpret_cast<const char*>(file->data() + h.rng_off), h.rng_len);
+  {
+    std::istringstream words(text);
+    std::uint64_t x = 0, last = 0;
+    std::size_t count = 0;
+    while (words >> x) {
+      last = x;
+      ++count;
+    }
+    if (!words.eof() || count != 313 || last > 312)
+      throw FormatError("random state is not understood");
+  }
+  std::istringstream is(text);
+  is >> idx.rng_;
+  if (!is) throw FormatError("random state is not understood");
+
+  idx.data_ = VectorStore(file, v, n * h.dim);
+  return std::move(idx);
 }
 
 }  // namespace vecdex

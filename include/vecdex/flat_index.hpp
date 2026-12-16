@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "vecdex/metric.hpp"
+#include "vecdex/storage.hpp"
+#include <string>
 
 namespace vecdex {
 
@@ -36,12 +38,20 @@ class FlatIndex {
   // as a zero vector, at distance 1.
   std::vector<Neighbor> search(std::span<const float> query, std::size_t k) const;
 
+  // Writes the index to `path` (atomically: a temporary file, then rename). Throws IoError.
+  void save(const std::string& path) const;
+  // Memory-maps `path` and returns the index; the vectors are read in place, not copied
+  // (add() copies them on first use). Verifies both checksums and every structural
+  // invariant first, so a corrupt file throws FormatError and never produces a bad index.
+  static FlatIndex load(const std::string& path);
+  bool is_mapped() const noexcept { return data_.is_mapped(); }
+
  private:
   std::size_t dim_;
   Metric metric_;
   std::vector<std::uint64_t> ids_;
   std::unordered_set<std::uint64_t> id_set_;
-  std::vector<float> data_;  // row-major, size() * dim_
+  VectorStore data_;  // row-major, size() * dim_
 };
 
 }  // namespace vecdex

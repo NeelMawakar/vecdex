@@ -8,6 +8,8 @@
 
 #include "vecdex/flat_index.hpp"  // Neighbor
 #include "vecdex/metric.hpp"
+#include "vecdex/storage.hpp"
+#include <string>
 
 namespace vecdex {
 
@@ -43,6 +45,16 @@ class HnswIndex {
   std::vector<Neighbor> search(std::span<const float> query, std::size_t k,
                                std::size_t ef = 50) const;
 
+  // Writes the index (vectors, graph and random state) to `path`, atomically. Throws IoError.
+  void save(const std::string& path) const;
+  // Memory-maps `path`; vectors are read in place, the graph is copied into memory. Checks
+  // both checksums and the graph's structure (ids unique, links in range and within the
+  // degree bounds, entry point on the top level) so that a corrupt file throws FormatError
+  // instead of yielding an index that reads out of bounds. Adding to a loaded index
+  // continues exactly as if it had never been saved.
+  static HnswIndex load(const std::string& path);
+  bool is_mapped() const noexcept { return data_.is_mapped(); }
+
   // Mean and max out-degree on layer 0, for tests and tuning.
   double mean_degree0() const;
   std::size_t max_degree0() const;
@@ -56,7 +68,7 @@ class HnswIndex {
     Node node;
   };
 
-  const float* vec(Node n) const noexcept { return &data_[std::size_t{n} * dim_]; }
+  const float* vec(Node n) const noexcept { return data_.data() + std::size_t{n} * dim_; }
   float dist(const float* q, Node n) const noexcept;
   float dist_nodes(Node a, Node b, Node pending, const float* pending_vec) const noexcept;
   Node greedy(const float* q, Node entry, int level) const;
@@ -75,7 +87,7 @@ class HnswIndex {
   std::mt19937_64 rng_;
   std::vector<std::uint64_t> ids_;
   std::unordered_map<std::uint64_t, Node> id_to_node_;
-  std::vector<float> data_;
+  VectorStore data_;
   // links_[node][level] = neighbours of node on that level (levels 0..level of node).
   std::vector<std::vector<std::vector<Node>>> links_;
   // Build-time visited stamps: one buffer reused by every insert instead of an O(n) allocation.
