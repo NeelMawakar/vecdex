@@ -25,6 +25,9 @@ struct HnswParams {
 // (arXiv:1603.09320). Insert is Algorithm 1 (one entry point, the nearest, is passed down between layers, as in hnswlib, rather than the whole result set), layer search Algorithm 2, neighbour
 // selection Algorithm 4 (the heuristic, with keepPrunedConnections).
 //
+// A moved-from index may only be destroyed or assigned to, and an index must not be moved
+// while other threads use it.
+//
 // Thread safety: any number of threads may call search() and the accessors while one or more
 // threads call add() or save(). Writers are serialised by one mutex. An add() does all of its
 // searching (the expensive part) without blocking readers, because only writers change the

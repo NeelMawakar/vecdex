@@ -151,13 +151,21 @@ TEST_CASE("flat: searches during inserts are well formed; concurrent writers los
   FlatIndex idx(kDim, Metric::InnerProduct);
   for (std::size_t i = 0; i < 10; ++i) idx.add(i, data[i]);
   bool ok = false;
-  with_readers(idx, 4, data.size(), [&] {
+  const std::string fpath = "/tmp/vecdex_conc_flat_" + std::to_string(::getpid());
+  auto searches = with_readers(idx, 4, data.size(), [&] {
     std::vector<std::thread> ws;
     for (int t = 0; t < 2; ++t)
       ws.emplace_back([&, t] { for (std::size_t i = 10 + static_cast<std::size_t>(t); i < data.size(); i += 2) idx.add(i, data[i]); });
+    for (int s = 0; s < 3; ++s) {  // saves racing with the adds and searches
+      idx.save(fpath);
+      FlatIndex copy = FlatIndex::load(fpath);
+      CHECK(copy.size() >= 10);
+    }
     for (auto& w : ws) w.join();
   }, ok);
+  std::remove(fpath.c_str());
   CHECK(ok);
+  CHECK(searches > 0);
   CHECK(idx.size() == data.size());
 }
 

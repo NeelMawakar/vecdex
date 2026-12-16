@@ -16,6 +16,9 @@ struct Neighbor {
   float distance;
 };
 
+// A moved-from index may only be destroyed or assigned to, and an index must not be moved
+// while other threads use it.
+//
 // Thread safety: any number of threads may call search() (and the accessors) while others
 // call add() or save(). Writers are serialised with each other and block searches while
 // they append.

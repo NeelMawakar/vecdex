@@ -41,6 +41,7 @@ FlatIndex::FlatIndex(std::size_t dim, Metric metric) : dim_(dim), metric_(metric
 void FlatIndex::add(std::uint64_t id, std::span<const float> vec) {
   if (vec.size() != dim_) throw std::invalid_argument("vector has wrong dimension");
   check_values(vec, "vector");
+  std::lock_guard writer(sync_->writer);  // queue here, not at the reader gate
   std::unique_lock lock(sync_->rw);
   if (id_set_.count(id) != 0) throw std::invalid_argument("duplicate id");
   const std::size_t old = data_.size();
@@ -95,7 +96,8 @@ bool FlatIndex::is_mapped() const {
 }
 
 void FlatIndex::save(const std::string& path) const {
-  std::shared_lock lock(sync_->rw);  // a consistent snapshot; adds wait, searches do not
+  std::lock_guard writer(sync_->writer);  // adds wait here, so queued adds never hold up searches
+  std::shared_lock lock(sync_->rw);
   persist::Header h;
   h.kind = persist::kFlat;
   h.metric = static_cast<std::uint32_t>(metric_);
