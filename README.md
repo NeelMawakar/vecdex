@@ -2,7 +2,7 @@
 
 A vector search engine written from scratch in C++20, with Python bindings and reproducible benchmarks.
 
-**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; Python bindings done; persistence (versioned, checksummed, memory-mapped files) done; concurrency and the rest not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
+**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; Python bindings done; persistence (versioned, checksummed, memory-mapped files) done; concurrency done; deletes, benchmarks and the demo not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
 
 ## The problem
 
@@ -40,7 +40,7 @@ idx.add(42, vec);
 auto hits = idx.search(query, 10, /*ef=*/100);  // larger ef: better recall, slower
 ```
 
-Same validation and result ordering as `FlatIndex`. Not thread-safe yet. Recall is tested against `FlatIndex` on clustered synthetic data (2000 points, 24 dims, k=10, ef=100): at least 0.95 for L2 and cosine, 0.85 for inner product (the test bars, not measured results; speed and recall curves come with the benchmark item). Known weakness: hundreds of exact duplicate vectors fragment the graph; deduplicate before indexing. See [docs/DECISIONS.md](docs/DECISIONS.md).
+Same validation and result ordering as `FlatIndex`. Recall is tested against `FlatIndex` on clustered synthetic data (2000 points, 24 dims, k=10, ef=100): at least 0.95 for L2 and cosine, 0.85 for inner product (the test bars, not measured results; speed and recall curves come with the benchmark item). Known weakness: hundreds of exact duplicate vectors fragment the graph; deduplicate before indexing. See [docs/DECISIONS.md](docs/DECISIONS.md).
 
 Metrics are distances (smaller is nearer): `L2` is squared Euclidean, `InnerProduct` is `1 - dot`, `Cosine` is `1 - cos`.
 
@@ -64,6 +64,12 @@ ids, dist = idx.search(queries, k=10, ef=100)                     # both shape (
 ```
 
 `vecdex.FlatIndex` has the same interface and gives exact answers. Inputs that are C-contiguous float32 (ids: uint64) are read in place; other dtypes or layouts are converted by nanobind, which copies. The index always keeps its own copy of what it stores. If fewer than k results exist, ids are padded with `2**64-1` and distances with `inf`. `add` is not atomic across a batch: rows before a rejected row stay added. Errors are `ValueError`/`TypeError`. The Python tests run under ctest when `VECDEX_BUILD_PYTHON=ON`.
+
+## Concurrency
+
+Both indexes are safe to use from several threads: any number of `search` calls may run while other threads `add` or `save`. Writers take turns. An HNSW `add` does its searching without blocking readers and only excludes them for the short step that publishes the new node and its link changes, so a search sees the index entirely before or entirely after each add. `FlatIndex::add` excludes readers for the whole (short) append. Reads wait for a queued writer, so a stream of searches cannot starve inserts (see docs/DECISIONS.md). Building is still one insert at a time: inserts do not run in parallel with each other.
+
+Python: `idx.search(queries, k, threads=4)` splits the query batch over threads (`threads=0` uses every hardware thread; default 1). The GIL is released during `search` and `add`, so ordinary Python threads can search while another adds. Do not modify an array while it is being passed to `add` from another thread. The tests (`tests/test_concurrency.cpp`) run in CI under ThreadSanitizer. No scaling figures yet: they come with the benchmark item.
 
 ## Saving and loading
 
