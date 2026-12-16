@@ -16,6 +16,13 @@ struct Neighbor {
   float distance;
 };
 
+// A moved-from index may only be destroyed or assigned to, and an index must not be moved
+// while other threads use it.
+//
+// Thread safety: any number of threads may call search() (and the accessors) while others
+// call add() or save(). Writers are serialised with each other and block searches while
+// they append.
+//
 // Exact nearest-neighbour search by scanning every vector. It is the ground
 // truth for measuring the recall of approximate indexes.
 class FlatIndex {
@@ -24,7 +31,7 @@ class FlatIndex {
   FlatIndex(std::size_t dim, Metric metric);
 
   std::size_t dim() const noexcept { return dim_; }
-  std::size_t size() const noexcept { return ids_.size(); }
+  std::size_t size() const;
   Metric metric() const noexcept { return metric_; }
 
   // Adds a vector under `id`. Throws std::invalid_argument on a wrong length,
@@ -44,13 +51,14 @@ class FlatIndex {
   // (add() copies them on first use). Verifies both checksums and every structural
   // invariant first, so a corrupt file throws FormatError and never produces a bad index.
   static FlatIndex load(const std::string& path);
-  bool is_mapped() const noexcept { return data_.is_mapped(); }
+  bool is_mapped() const;
 
  private:
   std::size_t dim_;
   Metric metric_;
   std::vector<std::uint64_t> ids_;
   std::unordered_set<std::uint64_t> id_set_;
+  std::unique_ptr<Sync> sync_ = std::make_unique<Sync>();
   VectorStore data_;  // row-major, size() * dim_
 };
 

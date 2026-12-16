@@ -130,7 +130,23 @@ std::vector<HnswIndex::Node> HnswIndex::select_neighbors(const std::vector<Cand>
   return kept;
 }
 
+std::size_t HnswIndex::size() const {
+  std::shared_lock lock(sync_->rw);
+  return ids_.size();
+}
+int HnswIndex::max_level() const {
+  std::shared_lock lock(sync_->rw);
+  return max_level_;
+}
+bool HnswIndex::is_mapped() const {
+  std::shared_lock lock(sync_->rw);
+  return data_.is_mapped();
+}
+
 void HnswIndex::add(std::uint64_t id, std::span<const float> v) {
+  // One writer at a time. While holding this, nothing else can change the graph, so the
+  // reads below need no lock; searches proceed in parallel until the commit step.
+  std::lock_guard writer(sync_->writer);
   if (v.size() != dim_) throw std::invalid_argument("vector has wrong dimension");
   check_values(v, "vector");
   if (id_to_node_.count(id) != 0) throw std::invalid_argument("duplicate id");
@@ -180,6 +196,8 @@ void HnswIndex::add(std::uint64_t id, std::span<const float> v) {
     }
 
     // Phase 3: the only steps that can still throw are these appends, undone on failure.
+    // Searches are excluded from here to the end of the block.
+    std::unique_lock publish(sync_->rw);
     const std::size_t old_data = data_.size();
     data_.append(v);
     try {
@@ -207,6 +225,7 @@ std::vector<Neighbor> HnswIndex::search(std::span<const float> query, std::size_
                                         std::size_t ef) const {
   if (query.size() != dim_) throw std::invalid_argument("query has wrong dimension");
   check_values(query, "query");
+  std::shared_lock lock(sync_->rw);
   if (k == 0 || ids_.empty()) return {};
   Node ep = entry_;
   for (int l = max_level_; l > 0; --l) ep = greedy(query.data(), ep, l);
@@ -223,6 +242,7 @@ std::vector<Neighbor> HnswIndex::search(std::span<const float> query, std::size_
 }
 
 double HnswIndex::mean_degree0() const {
+  std::shared_lock lock(sync_->rw);
   if (ids_.empty()) return 0;
   std::size_t t = 0;
   for (const auto& l : links_) t += l[0].size();
@@ -230,12 +250,14 @@ double HnswIndex::mean_degree0() const {
 }
 
 std::size_t HnswIndex::max_degree0() const {
+  std::shared_lock lock(sync_->rw);
   std::size_t m = 0;
   for (const auto& l : links_) m = std::max(m, l[0].size());
   return m;
 }
 
 std::size_t HnswIndex::max_degree(int level) const {
+  std::shared_lock lock(sync_->rw);
   std::size_t m = 0;
   for (const auto& l : links_)
     if (static_cast<std::size_t>(level) < l.size()) m = std::max(m, l[static_cast<std::size_t>(level)].size());
@@ -243,6 +265,8 @@ std::size_t HnswIndex::max_degree(int level) const {
 }
 
 void HnswIndex::save(const std::string& path) const {
+  std::lock_guard writer(sync_->writer);  // rng_ is writer state; this also stops adds
+  std::shared_lock lock(sync_->rw);
   persist::Header h;
   h.kind = persist::kHnsw;
   h.metric = static_cast<std::uint32_t>(metric_);

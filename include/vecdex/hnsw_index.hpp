@@ -24,17 +24,26 @@ struct HnswParams {
 // search using Hierarchical Navigable Small World graphs", IEEE TPAMI 42(4), 2020
 // (arXiv:1603.09320). Insert is Algorithm 1 (one entry point, the nearest, is passed down between layers, as in hnswlib, rather than the whole result set), layer search Algorithm 2, neighbour
 // selection Algorithm 4 (the heuristic, with keepPrunedConnections).
-// add() is not thread-safe; search() only reads shared state, but concurrent use with add() is a later roadmap item.
+//
+// A moved-from index may only be destroyed or assigned to, and an index must not be moved
+// while other threads use it.
+//
+// Thread safety: any number of threads may call search() and the accessors while one or more
+// threads call add() or save(). Writers are serialised by one mutex. An add() does all of its
+// searching (the expensive part) without blocking readers, because only writers change the
+// graph, and takes the exclusive lock only to publish the new node and its link updates.
+// The result of a search that overlaps an add() is as if it ran entirely before or entirely
+// after that add().
 class HnswIndex {
  public:
   // Throws std::invalid_argument if dim == 0, m < 2 or ef_construction < m.
   HnswIndex(std::size_t dim, Metric metric, HnswParams params = {});
 
   std::size_t dim() const noexcept { return dim_; }
-  std::size_t size() const noexcept { return ids_.size(); }
+  std::size_t size() const;
   Metric metric() const noexcept { return metric_; }
   const HnswParams& params() const noexcept { return params_; }
-  int max_level() const noexcept { return max_level_; }  // -1 when empty
+  int max_level() const;  // -1 when empty
 
   // Same validation and exceptions as FlatIndex::add.
   void add(std::uint64_t id, std::span<const float> vec);
@@ -53,7 +62,7 @@ class HnswIndex {
   // instead of yielding an index that reads out of bounds. Adding to a loaded index
   // continues exactly as if it had never been saved.
   static HnswIndex load(const std::string& path);
-  bool is_mapped() const noexcept { return data_.is_mapped(); }
+  bool is_mapped() const;
 
   // Mean and max out-degree on layer 0, for tests and tuning.
   double mean_degree0() const;
@@ -80,6 +89,7 @@ class HnswIndex {
                                      Node pending = kNoNode, const float* pending_vec = nullptr) const;
   std::size_t max_links(int level) const noexcept { return level == 0 ? 2 * params_.m : params_.m; }
 
+  std::unique_ptr<Sync> sync_ = std::make_unique<Sync>();
   std::size_t dim_;
   Metric metric_;
   HnswParams params_;

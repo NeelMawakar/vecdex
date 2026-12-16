@@ -14,6 +14,7 @@
 #include "vecdex/flat_index.hpp"
 #include "vecdex/hnsw_index.hpp"
 #include "vecdex/kernels.hpp"
+#include "vecdex/parallel.hpp"
 #include "vecdex/storage.hpp"
 #include "vecdex/version.hpp"
 
@@ -45,6 +46,9 @@ void add_many(Index& idx, Ids ids, Vecs vecs) {
   check_shape(vecs, idx.dim());
   if (ids.shape(0) != vecs.shape(0)) throw std::invalid_argument("ids and vectors differ in length");
   // Not atomic: if row i is rejected (bad value, duplicate id), rows before i stay added.
+  // The GIL is released: the arrays are kept alive by the caller's references, and the
+  // index serialises writers itself.
+  nb::gil_scoped_release release;
   for (std::size_t i = 0; i < vecs.shape(0); ++i)
     idx.add(ids.data()[i], {vecs.data() + i * idx.dim(), idx.dim()});
 }
@@ -52,7 +56,7 @@ void add_many(Index& idx, Ids ids, Vecs vecs) {
 // Returns (ids, distances), each shape (n_queries, k). Missing results (index smaller
 // than k) are padded with id 2**64-1 and distance +inf.
 template <class Index, class... Extra>
-nb::tuple search_many(const Index& idx, Vecs q, std::size_t k, Extra... extra) {
+nb::tuple search_many(const Index& idx, Vecs q, std::size_t k, std::size_t threads, Extra... extra) {
   check_shape(q, idx.dim());
   const std::size_t n = q.shape(0);
   auto* ids = new std::uint64_t[n * k];
@@ -60,9 +64,14 @@ nb::tuple search_many(const Index& idx, Vecs q, std::size_t k, Extra... extra) {
   nb::capsule own_ids(ids, [](void* p) noexcept { delete[] static_cast<std::uint64_t*>(p); });
   nb::capsule own_dist(dist, [](void* p) noexcept { delete[] static_cast<float*>(p); });
   for (std::size_t i = 0; i < n * k; ++i) { ids[i] = kNoId; dist[i] = std::numeric_limits<float>::infinity(); }
-  for (std::size_t i = 0; i < n; ++i) {
-    auto hits = idx.search({q.data() + i * idx.dim(), idx.dim()}, k, extra...);
-    for (std::size_t j = 0; j < hits.size(); ++j) { ids[i * k + j] = hits[j].id; dist[i * k + j] = hits[j].distance; }
+  {
+    // Queries are independent and each writes only its own row, so they run in parallel
+    // with the GIL released. An exception from any query is rethrown here.
+    nb::gil_scoped_release release;
+    vecdex::parallel_for(n, threads, [&](std::size_t i) {
+      auto hits = idx.search({q.data() + i * idx.dim(), idx.dim()}, k, extra...);
+      for (std::size_t j = 0; j < hits.size(); ++j) { ids[i * k + j] = hits[j].id; dist[i * k + j] = hits[j].distance; }
+    });
   }
   return nb::make_tuple(IdsOut(ids, {n, k}, own_ids), DistOut(dist, {n, k}, own_dist));
 }
@@ -86,8 +95,9 @@ NB_MODULE(vecdex, m) {
       .def_prop_ro("dim", &vecdex::FlatIndex::dim)
       .def("__len__", &vecdex::FlatIndex::size)
       .def("add", &add_many<vecdex::FlatIndex>, "ids"_a, "vectors"_a)
-      .def("search", [](const vecdex::FlatIndex& i, Vecs q, std::size_t k) { return search_many(i, q, k); },
-           "queries"_a, "k"_a = 10)
+      .def("search", [](const vecdex::FlatIndex& i, Vecs q, std::size_t k, std::size_t threads) {
+             return search_many(i, q, k, threads);
+           }, "queries"_a, "k"_a = 10, "threads"_a = 1)
       .def("save", &vecdex::FlatIndex::save, "path"_a, "Write the index to a file (atomically).")
       .def_static("load", &vecdex::FlatIndex::load, "path"_a,
                   "Memory-map a saved index. Raises vecdex.FormatError if the file is damaged.");
@@ -100,9 +110,9 @@ NB_MODULE(vecdex, m) {
       .def_prop_ro("dim", &vecdex::HnswIndex::dim)
       .def("__len__", &vecdex::HnswIndex::size)
       .def("add", &add_many<vecdex::HnswIndex>, "ids"_a, "vectors"_a)
-      .def("search", [](const vecdex::HnswIndex& i, Vecs q, std::size_t k, std::size_t ef) {
-             return search_many(i, q, k, ef);
-           }, "queries"_a, "k"_a = 10, "ef"_a = 50)
+      .def("search", [](const vecdex::HnswIndex& i, Vecs q, std::size_t k, std::size_t ef, std::size_t threads) {
+             return search_many(i, q, k, threads, ef);
+           }, "queries"_a, "k"_a = 10, "ef"_a = 50, "threads"_a = 1)
       .def("save", &vecdex::HnswIndex::save, "path"_a, "Write the index to a file (atomically).")
       .def_static("load", &vecdex::HnswIndex::load, "path"_a,
                   "Memory-map a saved index. Raises vecdex.FormatError if the file is damaged.");
