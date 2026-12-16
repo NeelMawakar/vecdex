@@ -25,7 +25,7 @@ The section offsets and lengths are redundant with `count` and `dim`; a reader r
 ## What a reader checks
 
 1. Magic, version, kind, metric, dimension; file size equals the size in the header (catches truncation and trailing bytes).
-2. Both checksums. Every single-byte change anywhere in the file fails one of them (tested exhaustively on a small file).
+2. Both checksums. A CRC-32 detects every change confined to 32 bits, so any single-byte change fails one of them (tested on a small HNSW file: every byte position, three XOR masks).
 3. Structure, which matters because a checksum cannot stop a file that was *written* wrong or edited with its checksum recomputed: ids unique; vectors finite and at most 1e15 in magnitude; every level count in 1..64; every degree within the bound for its level (`2m` on layer 0, `m` above); every link in range, not a self-link, and pointing at a node that exists on that layer; the entry point is on the top level and the top level matches the graph; the random-state text has exactly 313 numbers and a position of at most 312.
 
 Any failure throws `FormatError`. No part of a failed load is kept.

@@ -266,6 +266,41 @@ TEST_CASE("fuzz: corrupt files with valid checksums load cleanly or throw Format
   INFO("accepted " << accepted << " rejected " << rejected);
 }
 
+TEST_CASE("fuzz: flat files with valid checksums load cleanly or throw FormatError") {
+  TempFile t("fuzzflat");
+  std::mt19937 g(4242);
+  FlatIndex src(kDim, Metric::Cosine);
+  for (std::uint64_t i = 0; i < 40; ++i) src.add(i, rand_vec(g, kDim));
+  src.save(t.path);
+  const auto orig = slurp(t.path);
+  std::size_t rejected = 0;
+  for (int iter = 0; iter < 2000; ++iter) {
+    auto m = orig;
+    for (int e = 0, n = 1 + static_cast<int>(g() % 3); e < n; ++e)
+      m[(g() % 2) ? g() % format::kHeaderSize : g() % m.size()] = static_cast<unsigned char>(g());
+    fix_checksums(m);
+    spit(t.path, m);
+    try {
+      FlatIndex idx = FlatIndex::load(t.path);
+      idx.search(std::vector<float>(kDim, 0.3f), 5);
+    } catch (const FormatError&) { ++rejected; }
+  }
+  CHECK(rejected > 0);
+}
+
+TEST_CASE("add then save on a loaded hnsw index") {
+  TempFile t("addsave");
+  make_hnsw(50).save(t.path);
+  HnswIndex b = HnswIndex::load(t.path);
+  std::mt19937 g(8);
+  b.add(777, rand_vec(g, kDim));
+  b.save(t.path);
+  HnswIndex c = HnswIndex::load(t.path);
+  CHECK(c.size() == 51);
+  auto q = rand_vec(g, kDim);
+  CHECK(same(b.search(q, 5, 30), c.search(q, 5, 30)));
+}
+
 TEST_CASE("fuzz: random bytes and short files") {
   TempFile t("junk");
   std::mt19937 g(77);
@@ -308,6 +343,20 @@ TEST_CASE("targeted structural damage is rejected even with valid checksums") {
   CHECK_THROWS_AS(try_load([&] { auto b = orig; put32(b, links_off, 1000); return b; }()), FormatError);
   CHECK_THROWS_AS(try_load([&] { auto b = orig; put32(b, links_off + 4, 1000000); return b; }()), FormatError);
   CHECK_THROWS_AS(try_load([&] { auto b = orig; put32(b, links_off + 8, 30); return b; }()), FormatError);  // link past the end
+  // section lengths that wrap around u64 (found by review): rng_len huge, links_len chosen so
+  // that rng_off + rng_len wraps back to the real file size
+  CHECK_THROWS_AS(try_load([&] {
+    auto b = orig;
+    std::uint64_t ll, rl, big = std::uint64_t{1} << 62;
+    std::memcpy(&ll, &b[96], 8);
+    std::memcpy(&rl, &b[112], 8);
+    std::uint64_t nl = ll + rl - big, nrl = big, off;
+    std::memcpy(&off, &b[88], 8);
+    std::uint64_t nro = off + nl;
+    std::memcpy(&b[96], &nl, 8); std::memcpy(&b[112], &nrl, 8); std::memcpy(&b[104], &nro, 8);
+    return b;
+  }()), FormatError);
+  CHECK_THROWS_AS(try_load([&] { auto b = orig; std::uint64_t v = ~std::uint64_t{0}; std::memcpy(&b[112], &v, 8); return b; }()), FormatError);
   // unmodified file still loads
   CHECK(try_load(orig).size() == 30);
 }

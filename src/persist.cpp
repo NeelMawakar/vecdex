@@ -115,9 +115,19 @@ void write_file(const std::string& path, Header h, const std::uint64_t* ids, con
   h.links_len = links.size();
   h.rng_len = rng.size();
   layout(h);
-  const std::string tmp = path + ".tmp";
-  std::FILE* f = std::fopen(tmp.c_str(), "wb");
-  if (!f) io_fail("cannot create " + tmp);
+  // A unique temporary name in the same directory (so rename is atomic), so that two
+  // concurrent saves to one path cannot interleave their bytes.
+  std::string tmp = path + ".XXXXXX";
+  const int fd = ::mkstemp(tmp.data());
+  if (fd < 0) io_fail("cannot create a temporary file for " + path);
+  std::FILE* f = ::fdopen(fd, "wb");
+  if (!f) {
+    const int e = errno;
+    ::close(fd);
+    ::unlink(tmp.c_str());
+    errno = e;
+    io_fail("cannot open " + tmp);
+  }
   bool ok = true;
   std::uint32_t crc = 0;
   std::uint64_t pos = format::kHeaderSize;
@@ -139,14 +149,20 @@ void write_file(const std::string& path, Header h, const std::uint64_t* ids, con
   encode(h, hdr);
   ok = ok && std::fseek(f, 0, SEEK_SET) == 0 && std::fwrite(hdr, 1, sizeof hdr, f) == sizeof hdr;
   ok = ok && std::fflush(f) == 0 && ::fsync(::fileno(f)) == 0;
-  const int saved = errno;
-  ok = (std::fclose(f) == 0) && ok;
-  if (!ok || ::rename(tmp.c_str(), path.c_str()) != 0) {
-    errno = ok ? errno : saved;
-    const int e = errno;
+  int err = ok ? 0 : errno;
+  if (std::fclose(f) != 0 && ok) { ok = false; err = errno; }
+  if (ok && ::rename(tmp.c_str(), path.c_str()) != 0) { ok = false; err = errno; }
+  if (!ok) {
     ::unlink(tmp.c_str());
-    errno = e;
+    errno = err;
     io_fail("cannot write " + path);
+  }
+  // Make the rename itself durable. Best effort: a failure here does not undo the save.
+  const auto slash = path.find_last_of('/');
+  const std::string dir = slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
+  if (int dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); dfd >= 0) {
+    (void)::fsync(dfd);
+    ::close(dfd);
   }
 }
 
@@ -188,6 +204,11 @@ Header parse_and_verify(const MappedFile& f) {
   std::uint64_t cd;
   if (__builtin_mul_overflow(h.count, std::uint64_t{h.dim}, &cd) || cd > size / 4)
     throw FormatError("count * dim is larger than the file");
+  // layout() adds these lengths in u64; bound each by the file size first so no sum wraps.
+  if (h.links_off > size || h.links_len > size || h.rng_off > size || h.rng_len > size)
+    throw FormatError("section lies outside the file");
+  if (h.kind == kFlat && (h.links_len != 0 || h.rng_len != 0))
+    throw FormatError("flat index file has extra sections");
   Header e = h;
   layout(e);
   if (e.ids_off != h.ids_off || e.ids_len != h.ids_len || e.vec_off != h.vec_off ||
