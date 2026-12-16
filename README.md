@@ -2,7 +2,7 @@
 
 A vector search engine written from scratch in C++20, with Python bindings and reproducible benchmarks.
 
-**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; Python bindings done; persistence (versioned, checksummed, memory-mapped files) done; concurrency done; deletes, benchmarks and the demo not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
+**Status:** foundation, exact flat index, AVX2 kernels and HNSW build/search done; Python bindings done; persistence (versioned, checksummed, memory-mapped files) done; concurrency done; deletes and filtered search done; benchmarks and the demo not yet. [ROADMAP.md](ROADMAP.md) tracks progress.
 
 ## The problem
 
@@ -64,6 +64,18 @@ ids, dist = idx.search(queries, k=10, ef=100)                     # both shape (
 ```
 
 `vecdex.FlatIndex` has the same interface and gives exact answers. Inputs that are C-contiguous float32 (ids: uint64) are read in place; other dtypes or layouts are converted by nanobind, which copies. The index always keeps its own copy of what it stores. If fewer than k results exist, ids are padded with `2**64-1` and distances with `inf`. `add` is not atomic across a batch: rows before a rejected row stay added. Errors are `ValueError`/`TypeError`. The Python tests run under ctest when `VECDEX_BUILD_PYTHON=ON`.
+
+## Deletes and filtered search
+
+```python
+idx.remove(np.array([3, 7], dtype=np.uint64))          # -> number of ids that were present
+ids, dist = idx.search(queries, k=10, ef=100, allow=allowed_ids)   # only these ids can be returned
+idx = idx.compact()                                    # HnswIndex only: rebuild without deleted entries
+```
+
+C++: `remove(id)` (returns false if absent), and `search(query, k, ef, filter)` where `filter` is a `std::function<bool(uint64_t)>`; `FlatIndex::search(query, k, filter)`. `FlatIndex::remove` really deletes (the last vector takes its place). `HnswIndex::remove` writes a *tombstone*: the node stays in the graph, still routing searches, but is never returned, and `size()` no longer counts it (`deleted_count()` does). Its memory is only freed by `compacted()`, which re-inserts the live vectors into a new index. A deleted id can be added again. Tombstones are saved in the file (format version 2, see docs/FORMAT.md); a file with no deletions is still written as version 1.
+
+A filtered HNSW search walks the graph through rejected vectors but counts only accepted ones towards `ef`. If a sample of 256 vectors suggests fewer than a quarter pass the filter, it scans the accepted vectors exactly instead. Measurements, with the commands, hardware and the unfavourable results, are in docs/DECISIONS.md. Run them yourself with `cmake -S . -B build -DVECDEX_BUILD_TOOLS=ON && cmake --build build --target measure_deletes && ./build/measure_deletes`.
 
 ## Concurrency
 
