@@ -258,7 +258,8 @@ void HnswIndex::add(std::uint64_t id, std::span<const float> v) {
 bool HnswIndex::prefer_scan(const IdFilter& filter) const {
   constexpr std::size_t kSample = 256;
   const std::size_t n = ids_.size();
-  const std::size_t step = std::max<std::size_t>(1, n / kSample);
+  // An odd step, so a filter like "id % 4 == 0" over ids in insertion order does not line up with it.
+  const std::size_t step = std::max<std::size_t>(1, n / kSample) | 1;
   std::size_t seen = 0, accepted = 0;
   for (std::size_t i = 0; i < n; i += step) {
     if (deleted_[i]) continue;

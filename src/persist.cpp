@@ -113,8 +113,9 @@ void layout(Header& h) {
   h.vec_len = h.count * h.dim * 4;
   h.links_off = h.vec_off + h.vec_len;
   h.rng_off = h.links_off + h.links_len;
-  h.del_off = h.rng_off + h.rng_len;
-  h.file_size = h.del_off + h.del_len;
+  // Without a deleted section the offset is 0, which is what version 1 files always had.
+  h.del_off = h.del_len ? h.rng_off + h.rng_len : 0;
+  h.file_size = h.rng_off + h.rng_len + h.del_len;
 }
 
 void write_file(const std::string& path, Header h, const std::uint64_t* ids, const float* vecs,

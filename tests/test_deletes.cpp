@@ -195,7 +195,7 @@ TEST_CASE("hnsw filtered search returns only accepted ids and finds most true ne
   }
   // Nothing passes: empty, and terminates.
   CHECK(h.search(data[0], 5, 50, [](std::uint64_t) { return false; }).empty());
-  // One id passes, far from the query: found anyway because the search walks on.
+  // One id passes, far from the query (this goes to the exact-scan fallback, not the graph).
   auto r = h.search(data[0], 5, 50, [](std::uint64_t id) { return id == 1999; });
   REQUIRE(r.size() == 1);
   CHECK(r[0].id == 1999);
@@ -365,4 +365,20 @@ TEST_CASE("hnsw: a selective filter is answered exactly, with deleted vectors sk
   auto few = h.search(data[1], 10, 20, [](std::uint64_t id) { return id == 1 || id == 2 || id == 3; });
   CHECK(few.size() == 3);
   CHECK(few[0].id == 1);
+}
+
+TEST_CASE("files written before the deleted section existed still load") {
+  TempFile t("v1");
+  HnswIndex h(kDim, Metric::L2, {.m = 4, .ef_construction = 20, .seed = 6});
+  auto data = random_vectors(20, 22);
+  for (std::size_t i = 0; i < 20; ++i) h.add(i, data[i]);
+  h.save(t.path);
+  auto b = slurp(t.path);
+  for (std::size_t i = 144; i < 160; ++i) CHECK(b[i] == 0);  // what an older build wrote there
+  CHECK(HnswIndex::load(t.path).size() == 20);
+  auto bad = b;  // nonzero offset with no section
+  bad[144] = 1;
+  fix_checksums(bad);
+  spit(t.path, bad);
+  CHECK_THROWS_AS(HnswIndex::load(t.path), FormatError);
 }

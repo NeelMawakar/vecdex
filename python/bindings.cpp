@@ -145,7 +145,10 @@ NB_MODULE(vecdex, m) {
                    "Deleted entries still in the graph (see compact).")
       .def("remove", &remove_many<vecdex::HnswIndex>, "ids"_a,
            "Mark these ids deleted; returns how many were present. They stay in the graph until compact().")
-      .def("compact", &vecdex::HnswIndex::compacted,
+      .def("compact", [](const vecdex::HnswIndex& i) {
+             nb::gil_scoped_release release;
+             return i.compacted();
+           },
            "A new index without the deleted entries (rebuilds the graph).")
       .def("search", [](const vecdex::HnswIndex& i, Vecs q, std::size_t k, std::size_t ef, std::size_t threads,
                         const std::optional<Ids>& allow) {

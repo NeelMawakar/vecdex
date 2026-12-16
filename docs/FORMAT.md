@@ -16,7 +16,7 @@ All integers are little-endian (the build refuses to compile on a big-endian hos
 | 120 | u32 | CRC-32 of every byte from 192 to the end of the file |
 | 128 | u64 | total file size |
 | 136 | u32 | CRC-32 of the 192-byte header with this field set to zero |
-| 144 / 152 | u64 / u64 | offset and length of the deleted-entries section (0 in version 1) |
+| 144 / 152 | u64 / u64 | offset and length of the deleted-entries section (both 0 when there is none, always so in version 1) |
 | 192 | | payload |
 
 Payload sections, in order: **ids** (`count` × u64); zero padding to a 64-byte boundary; **vectors** (`count × dim` × f32, row-major, 64-byte aligned so a mapping can be used directly); **links** (HNSW only: for each node, a u32 level count, then for each level a u32 degree and that many u32 neighbours); **random state** (HNSW only: the text form of the `std::mt19937_64` state, so that inserts after a load continue the same level sequence); **deleted entries** (version 2 only: ceil(count/8) bytes, bit `i % 8` of byte `i / 8` set when node `i` is a tombstone; padding bits must be zero). A flat index never has deleted entries: its `remove` deletes for real.
