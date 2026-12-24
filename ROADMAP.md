@@ -17,5 +17,5 @@ Work goes in order. Each item ships with tests and documentation. The project is
 
 ## Later
 
-- [ ] Product quantization
+- [x] Product quantization (`PqIndex`: exhaustive ADC search over codes; no graph combination, persistence or Python binding yet)
 - [ ] ARM NEON kernels
