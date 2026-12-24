@@ -90,3 +90,17 @@ What this does and does not show. Tombstones did *not* hurt recall here (0.998 a
 
 ## Demo: LSA over the standard library's docstrings, with no downloaded data or weights
 The sandbox has no network and the project forbids unlicensed or large data, so the demo reads the docstrings from the Python installation (PSF license) at build time and commits none of it. Neural embedding weights were not available, so the embedding is latent semantic analysis written from the 1990 paper. The singular vectors come from `eigh` of the chunked Gram matrix X^T X over at most 4,096 terms (those in at least 3 documents; 2,544 on this corpus), which gives the same subspace as an SVD of X without holding X in memory; I checked once against a full SVD on this corpus and the 128-dimensional subspaces agreed to about 6e-8 (not covered by a test). Singular values around rank 128 are nearly equal (2.463 vs 2.456), so the exact cut at 128 is somewhat arbitrary. Documents with no known word get a zero vector, which cosine distance cannot handle, so they are left out of the index; queries with no known word return nothing. Result: plain TF-IDF beat LSA on the 30-query check (0.97 vs 0.87 hit@10 at dim 128), and the numbers are in the README as measured. Trade-off accepted: a weaker retriever, but fully reproducible offline, and it exercises build, search, save and load through the Python API.
+
+## Product quantization: memory first, and it is not faster than the flat index here
+`PqIndex` is a plain exhaustive scan over m-byte codes with asymmetric distance computation, written from the 2011 paper. I did not combine it with the graph (IVF or HNSW over codes) or add re-ranking: the point of this item is the codebook and the distance table, and the trade-off they give on their own. One code book per piece, always 256 centroids (one byte), so the only knob is `m`. Cosine normalizes vectors on the way in and then uses the dot table, so a zero vector is rounded to some centroids and sits only *about* at distance 1 (tested with a tolerance, unlike `FlatIndex`). Empty k-means clusters are restarted at a random training point; if all training points are identical the seeding falls back to random picks.
+
+Measured with `tools/measure_pq.cpp` (`./build/measure_pq 20000 64 100` and `... 64 0`; n=20000, dim=64, L2, k=10, 200 queries, one thread, Release build; 4 vCPU Intel Xeon 2.60GHz, g++ 13.3; 2026-12-24; the data is synthetic: 100 Gaussian clusters with spread 0.5, or pure Gaussian; the queries come from the same distribution, so they are *not* close to any stored point, which is the hard case for recall). Flat index: 264 bytes per vector, 249 us/query (clustered), 263 us (Gaussian).
+
+| m | bytes/vector | train s | recall@10 clustered | recall@10 Gaussian | us/query clustered |
+|---|---|---|---|---|---|
+| 4 | 12 | 3.4 | 0.077 | 0.072 | 119 |
+| 8 | 16 | 3.6 | 0.210 | 0.212 | 197 |
+| 16 | 24 | 4.6 | 0.526 | 0.507 | 432 |
+| 32 | 40 | 8.0 | 0.848 | 0.840 | 1079 |
+
+So the memory shrinks 6.6x to 22x, but recall at 16 bytes is only 0.21 on this data, and with m=32 the scan is *4 times slower* than the AVX2 flat index, because the table lookups are scalar, one query's table is rebuilt every call (m*256 entries), and the results go through a heap. Without re-ranking, PQ alone loses a lot of recall in 64 dimensions of unstructured noise; the usual remedy (rank the top few hundred by code, then re-rank exactly) is not implemented. Not measured: real embeddings, whose structure PQ exploits far better than this noise, other dimensions, larger n.

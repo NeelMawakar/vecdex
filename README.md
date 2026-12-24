@@ -104,6 +104,20 @@ Measured on 2026-12-16 with `python3 demo/evaluate.py` (x86-64 Xeon-class VM wit
 
 Plain keyword TF-IDF beat every LSA setting on this corpus, so the latent space did not help here; the demo shows vecdex serving a real corpus, not that LSA is a good retriever. HNSW matched exact search on all 30 queries, but at 3,757 vectors exact search is also fast, so this corpus does not show HNSW's speed advantage (see the benchmarks section for that). Misses at dim 128 include "read and write csv files" and "exact decimal arithmetic".
 
+## Product quantization
+
+`vecdex/pq.hpp` has `ProductQuantizer` (the codebooks) and `PqIndex` (exhaustive search over codes), after Jegou, Douze and Schmid, *Product quantization for nearest neighbor search*, TPAMI 2011. Each vector is cut into `m` pieces and each piece becomes one byte, the nearest of 256 k-means centroids (k-means++ seeding, Lloyd iterations, deterministic for a seed). A query stays exact; per query a table of piece-to-centroid distances is built and each stored vector costs `m` lookups (asymmetric distance computation).
+
+```cpp
+#include "vecdex/pq.hpp"
+vecdex::PqIndex idx(64, vecdex::Metric::L2, /*m=*/16);   // dim % m == 0
+idx.train(sample);             // >= 256 vectors, row-major floats
+idx.add(42, vec);
+auto hits = idx.search(query, 10);
+```
+
+Limits: C++ only (no Python binding), not saved to disk, not thread safe, no exact re-ranking (the originals are not kept), and it scans every code rather than being combined with the HNSW graph. Distances are approximate. Measurements and what they show are in docs/DECISIONS.md; reproduce with `cmake -S . -B build -DVECDEX_BUILD_TOOLS=ON && cmake --build build --target measure_pq && ./build/measure_pq`.
+
 ## Concurrency
 
 Both indexes are safe to use from several threads: any number of `search` calls may run while other threads `add` or `save`. Writers take turns. An HNSW `add` does its searching without blocking readers and only excludes them for the short step that publishes the new node and its link changes, so a search sees the index before or after a given add, never halfway. `FlatIndex::add` excludes readers for the whole (short) append. Reads wait for a queued writer, so in practice a stream of searches does not starve inserts (the gate is a plain mutex, so this is not a formal guarantee) (see docs/DECISIONS.md). Building is still one insert at a time: inserts do not run in parallel with each other.
