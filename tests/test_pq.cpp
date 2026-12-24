@@ -182,3 +182,39 @@ TEST_CASE("pq index: cosine ignores length, zero vector is at about distance 1")
   // The zero vector is rounded to the nearest centroids, so its distance is only about 1.
   CHECK(std::fabs(r1[1].distance - 1.0f) < 0.2f);
 }
+
+TEST_CASE("pq index: retraining a populated index is refused; ties come back by id; dim == m") {
+  const std::size_t dim = 4;
+  auto data = clustered(300, dim, 10, 0.2f, 8);
+  PqIndex idx(dim, Metric::L2, 4);  // m == dim: one float per piece
+  idx.train(data);
+  std::vector<float> v(data.begin(), data.begin() + dim);
+  idx.add(9, v);
+  idx.add(3, v);
+  idx.add(5, v);
+  CHECK_THROWS_AS(idx.train(data), std::logic_error);
+  auto r = idx.search(v, 3);
+  REQUIRE(r.size() == 3);
+  CHECK(r[0].id == 3);
+  CHECK(r[1].id == 5);
+  CHECK(r[2].id == 9);
+  std::vector<float> big(dim, 2e15f);
+  CHECK_THROWS_AS(idx.add(1, big), std::invalid_argument);
+  CHECK_THROWS_AS(idx.search(std::span<const float>(v).first(2), 1), std::invalid_argument);
+  CHECK(idx.search(std::vector<float>(dim, 0.0f), 1).size() == 1);  // a zero query is fine
+}
+
+TEST_CASE("pq: exactly 256 training points are accepted and reproduced") {
+  ProductQuantizer pq(2, 1);
+  std::vector<float> d(256 * 2);
+  for (std::size_t i = 0; i < 256; ++i) { d[2 * i] = float(i); d[2 * i + 1] = float(i % 7); }
+  pq.train(d);
+  std::uint8_t c;
+  std::vector<float> rec(2);
+  for (std::size_t i = 0; i < 256; i += 5) {
+    pq.encode({&d[2 * i], 2}, &c);
+    pq.decode(&c, rec.data());
+    CHECK(sq(&d[2 * i], rec.data(), 2) < 1e-6f);
+  }
+  CHECK_THROWS_AS(pq.table(std::vector<float>(3), false), std::invalid_argument);
+}

@@ -106,7 +106,7 @@ Plain keyword TF-IDF beat every LSA setting on this corpus, so the latent space 
 
 ## Product quantization
 
-`vecdex/pq.hpp` has `ProductQuantizer` (the codebooks) and `PqIndex` (exhaustive search over codes), after Jegou, Douze and Schmid, *Product quantization for nearest neighbor search*, TPAMI 2011. Each vector is cut into `m` pieces and each piece becomes one byte, the nearest of 256 k-means centroids (k-means++ seeding, Lloyd iterations, deterministic for a seed). A query stays exact; per query a table of piece-to-centroid distances is built and each stored vector costs `m` lookups (asymmetric distance computation).
+`vecdex/pq.hpp` has `ProductQuantizer` (the codebooks) and `PqIndex` (exhaustive search over codes), after Jegou, Douze and Schmid, *Product quantization for nearest neighbor search*, TPAMI 2011. Each vector is cut into `m` pieces and each piece becomes one byte, the nearest of 256 k-means centroids (k-means++ seeding, Lloyd iterations, deterministic for a seed on one standard library). A query stays exact; per query a table of piece-to-centroid distances is built and each stored vector costs `m` lookups (asymmetric distance computation).
 
 ```cpp
 #include "vecdex/pq.hpp"

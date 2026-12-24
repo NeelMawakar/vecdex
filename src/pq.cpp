@@ -97,8 +97,7 @@ void ProductQuantizer::train(std::span<const float> data, std::size_t iterations
         if (count[k] == 0) {
           // An empty cluster would waste a code: restart it at a random training point.
           std::copy_n(&piece[(rng() % n) * dsub_], dsub_, c + k * dsub_);
-          moved = true;
-          continue;
+          continue;  // not counted as movement, so identical data can stop early
         }
         for (std::size_t d = 0; d < dsub_; ++d) {
           float v = static_cast<float>(sum[k * dsub_ + d] / static_cast<double>(count[k]));
@@ -160,6 +159,7 @@ std::vector<float> PqIndex::prepare(std::span<const float> v) const {
 }
 
 void PqIndex::train(std::span<const float> data, std::size_t iterations) {
+  if (!ids_.empty()) throw std::logic_error("pq index: cannot retrain an index that holds vectors");
   if (data.size() % dim_ != 0) throw std::invalid_argument("pq index: training size is not a multiple of dim");
   std::vector<float> prepared;
   prepared.reserve(data.size());
@@ -173,11 +173,16 @@ void PqIndex::train(std::span<const float> data, std::size_t iterations) {
 void PqIndex::add(std::uint64_t id, std::span<const float> vec) {
   if (!trained()) throw std::logic_error("pq index: not trained");
   auto p = prepare(vec);
-  if (!seen_.insert(id).second)
-    throw std::invalid_argument("pq index: duplicate id");
+  if (seen_.count(id)) throw std::invalid_argument("pq index: duplicate id");
+  std::vector<std::uint8_t> code(pq_.m());
+  pq_.encode(p, code.data());
+  // Reserve first so that the three appends below cannot fail halfway.
+  ids_.reserve(ids_.size() + 1);
+  codes_.reserve(codes_.size() + code.size());
+  seen_.reserve(seen_.size() + 1);
   ids_.push_back(id);
-  codes_.resize(codes_.size() + pq_.m());
-  pq_.encode(p, &codes_[codes_.size() - pq_.m()]);
+  codes_.insert(codes_.end(), code.begin(), code.end());
+  seen_.insert(id);
 }
 
 std::vector<Neighbor> PqIndex::search(std::span<const float> query, std::size_t k,

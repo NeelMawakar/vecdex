@@ -26,7 +26,8 @@ class ProductQuantizer {
   bool trained() const noexcept { return !centroids_.empty(); }
 
   // Learns the codebooks from `data` (row-major, n * dim floats) with k-means++ seeding and
-  // `iterations` Lloyd steps per piece. Deterministic for a given seed. Throws
+  // `iterations` Lloyd steps per piece. Deterministic for a given seed on one standard library (std::uniform_real_distribution is not
+  // specified bit for bit across implementations). Throws
   // std::invalid_argument if n < 256 (fewer points than centroids), the size is wrong, or a
   // value is not finite.
   void train(std::span<const float> data, std::size_t iterations = 20);
@@ -49,13 +50,14 @@ class ProductQuantizer {
 };
 
 // Exhaustive search over product-quantized vectors. Memory per vector is m bytes plus an id
-// (against 4*dim bytes for FlatIndex); distances are approximate because both the stored
-// vectors and nothing else are rounded to centroids. No exact re-ranking: the original
+// (against 4*dim bytes for FlatIndex); distances are approximate because the stored
+// vectors are rounded to centroids (the query is not). No exact re-ranking: the original
 // vectors are not kept. Not thread safe; no persistence.
 class PqIndex {
  public:
   PqIndex(std::size_t dim, Metric metric, std::size_t m, std::uint64_t seed = 1);
 
+  // Throws std::logic_error if the index already holds vectors (their codes would be stale).
   void train(std::span<const float> data, std::size_t iterations = 20);
   bool trained() const noexcept { return pq_.trained(); }
   std::size_t size() const noexcept { return ids_.size(); }
